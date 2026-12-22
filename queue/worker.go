@@ -72,7 +72,9 @@ type run struct {
 	started time.Time
 
 	// Guarded by Worker.mu.
-	leaseEnd time.Time // by the local monotonic clock; late only if the row is locked, which keeps the reaper off
+	// By the local monotonic clock. Later than the real one only while the row
+	// is locked, which keeps the reaper off.
+	leaseEnd time.Time
 	expiry   *time.Timer
 	settled  bool // a heartbeat found the job lost or completed; stop renewing
 	result   *result

@@ -693,3 +693,30 @@ func TestStopWithForgottenTransaction(t *testing.T) {
 		t.Errorf("completed at attempt %d, want 2", j.Attempt)
 	}
 }
+
+// Heartbeats can go on renewing leases while the results themselves are refused.
+// That must not keep Run waiting either.
+func TestStopWhenResultsAreRefused(t *testing.T) {
+	t.Parallel()
+	pool := newPool(t)
+	c := NewClient(pool)
+	exec(t, pool, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'refused'; END $$`)
+	exec(t, pool, `CREATE TRIGGER refuse BEFORE UPDATE ON jobs FOR EACH ROW WHEN (NEW.state = 'completed') EXECUTE FUNCTION refuse()`)
+	cfg := testConfig(t)
+	cfg.Lease = 500 * time.Millisecond
+	ran := make(chan bool, 10)
+	stop := startWorker(t, pool, cfg, map[string]Handler{"k": func(context.Context, *Job) error {
+		ran <- true
+		return nil
+	}})
+	mustEnqueue(t, c, EnqueueParams{Kind: "k"})
+	receive(t, ran, "the handler")
+	stopped := make(chan bool, 1)
+	go func() { stop(); stopped <- true }()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Error("Run still waits for a result that is refused")
+	}
+	exec(t, pool, `DROP TRIGGER refuse ON jobs`) // lets a Run that still waits return
+}

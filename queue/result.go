@@ -51,7 +51,7 @@ func (w *Worker) finish(r *run, res result) {
 // batches grow with load and add no delay of their own.
 func (w *Worker) resultLoop(ctx context.Context, drained <-chan struct{}) {
 	failures, stopping := 0, false
-	var giveUp time.Time // on rows still locked, once stopping
+	var giveUp time.Time // on results that still cannot be written, once stopping
 	for {
 		select {
 		case <-drained:
@@ -100,9 +100,10 @@ func (w *Worker) resultLoop(ctx context.Context, drained <-chan struct{}) {
 		w.requeue(batch)
 		// While the worker lives, keep trying: with the database down nobody
 		// else can take these jobs either, and the write is fenced. A shutdown
-		// waits only as long as the leases are good.
+		// waits only as long as the leases are good, and at most one lease:
+		// heartbeats may succeed where result writes fail.
 		if stopping {
-			w.abandonExpired()
+			w.abandonExpired(time.Now().After(giveUp))
 		}
 		time.Sleep(retryDelay(failures))
 		failures++
@@ -116,7 +117,8 @@ func (w *Worker) requeue(rs []*run) {
 	signal(w.resultsIn)
 }
 
-func (w *Worker) abandonExpired() {
+// abandonExpired drops the results of jobs whose leases ran out, or all of them.
+func (w *Worker) abandonExpired(all bool) {
 	w.mu.Lock()
 	batch := w.results
 	w.results = nil
@@ -126,7 +128,7 @@ func (w *Worker) abandonExpired() {
 		w.mu.Lock()
 		expired := time.Now().After(r.leaseEnd)
 		w.mu.Unlock()
-		if expired {
+		if all || expired {
 			w.resolve(r, outcomeLeaseLost)
 		} else {
 			keep = append(keep, r)

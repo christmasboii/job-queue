@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/christmasboii/job-queue/internal/db"
 	"github.com/christmasboii/job-queue/internal/proc"
 	"github.com/christmasboii/job-queue/internal/stats"
@@ -90,6 +92,7 @@ func (b *bench) enqueueOnce(ctx context.Context, producers, batch int) (float64,
 type drainResult struct {
 	Processes     int          `json:"processes"`
 	Concurrency   int          `json:"concurrency_per_process"`
+	Transactional bool         `json:"handlers_use_complete_tx"`
 	Backlog       int          `json:"backlog"`
 	JobsPerSecond stats.Spread `json:"jobs_per_second"`
 }
@@ -100,18 +103,21 @@ type drainResult struct {
 func (b *bench) drain(ctx context.Context) (any, error) {
 	var out []drainResult
 	// Slow set-ups get a smaller share of the backlog, to keep the runs short.
-	for _, c := range []struct{ procs, conc, share int }{{1, 1, 20}, {1, 10, 3}, {1, 50, 1}, {2, 25, 1}, {4, 25, 1}} {
+	for _, c := range []struct {
+		procs, conc, share int
+		tx                 bool
+	}{{1, 1, 20, false}, {1, 10, 3, false}, {1, 50, 1, false}, {2, 25, 1, false}, {4, 25, 1, false}, {1, 50, 2, true}, {4, 25, 2, true}} {
 		n := max(b.drainJobs/c.share, 1)
-		rate, err := b.repeat(func() (float64, error) { return b.drainOnce(ctx, c.procs, c.conc, n) })
+		rate, err := b.repeat(func() (float64, error) { return b.drainOnce(ctx, c.procs, c.conc, n, c.tx) })
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, drainResult{c.procs, c.conc, n, rate})
+		out = append(out, drainResult{c.procs, c.conc, c.tx, n, rate})
 	}
 	return out, nil
 }
 
-func (b *bench) drainOnce(ctx context.Context, procs, conc, jobs int) (float64, error) {
+func (b *bench) drainOnce(ctx context.Context, procs, conc, jobs int, tx bool) (float64, error) {
 	if err := b.preload(ctx, jobs); err != nil {
 		return 0, err
 	}
@@ -119,7 +125,7 @@ func (b *bench) drainOnce(ctx context.Context, procs, conc, jobs int) (float64, 
 		return 0, err
 	}
 	for range procs {
-		child, err := proc.Start(childCommand, "-schema", b.schema, "-concurrency", strconv.Itoa(conc))
+		child, err := proc.Start(childCommand, "-schema", b.schema, "-concurrency", strconv.Itoa(conc), "-tx="+strconv.FormatBool(tx))
 		if err != nil {
 			return 0, err
 		}
@@ -163,15 +169,21 @@ func runChild(args []string) error {
 	fs := flag.NewFlagSet(childCommand, flag.ExitOnError)
 	schema := fs.String("schema", "", "schema")
 	concurrency := fs.Int("concurrency", 10, "jobs at once")
+	tx := fs.Bool("tx", false, "complete each job in a transaction of its own")
 	fs.Parse(args)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	pool, err := db.Open(ctx, os.Getenv("DATABASE_URL"), *schema, 0)
+	pool, err := db.Open(ctx, os.Getenv("DATABASE_URL"), *schema, 16)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 	w := queue.NewWorker(pool, queue.WorkerConfig{Concurrency: *concurrency})
-	w.Handle(noopKind, func(context.Context, *queue.Job) error { return nil })
+	w.Handle(noopKind, func(ctx context.Context, job *queue.Job) error {
+		if !*tx {
+			return nil
+		}
+		return pgx.BeginFunc(ctx, pool, func(t pgx.Tx) error { return job.CompleteTx(ctx, t) })
+	})
 	return w.Run(ctx)
 }

@@ -47,7 +47,7 @@ services:
     <<: *app
     command: ["worker", "-metrics-addr", ":9090"]
     restart: unless-stopped
-    stop_grace_period: 30s # longer than the worker's 20s drain
+    stop_grace_period: 60s # the worker's 20s drain, plus a 30s lease at worst
     deploy:
       replicas: 3
     depends_on:

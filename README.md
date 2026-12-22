@@ -51,9 +51,12 @@ the workers and Postgres 16 share one 4-core cloud VM, with `fsync` and
 | Enqueue, 4 clients, batches of 1,000 | 153,308 (151,897 to 155,789) |
 | Run no-op jobs, 1 worker process, concurrency 1 | 1,393 (1,326 to 1,444) |
 | Run no-op jobs, 1 worker process, concurrency 50 | 13,409 (11,970 to 14,010) |
+| The same, each job completed in its own transaction (`CompleteTx`) | x |
 | Run no-op jobs, 4 worker processes, concurrency 25 | 12,884 (12,379 to 12,921) |
 
 More processes add little here, because everything shares the same four cores.
+Plain completions are written in batches. A transactional one is a commit of its own,
+which is the price of the exactly-once effect.
 
 Time from when a job was due to be sent until its completion began to be written,
 at a fixed arrival rate:
@@ -67,8 +70,7 @@ at a fixed arrival rate:
 Each run is 3 seconds, so one hiccup on a shared VM moves the p99. An earlier round
 (commit fa35355) had single runs with a p99 of up to 68 ms.
 
-`SKIP LOCKED` against plain `FOR UPDATE`, in a minimal claim loop with 16 workers
-that
+`SKIP LOCKED` against plain `FOR UPDATE`, in a minimal claim loop with 16 workers that
 differs in nothing else: 16,786 jobs/s against 6,924 (2.4x). With plain
 `FOR UPDATE`, workers queue up behind each other for the same rows.
 
@@ -168,6 +170,8 @@ cause its fault fails instead of passing.
 
 - Exactly-once holds for effects in the same database only. Anything else, such as
   sending an email, is at-least-once and needs its own idempotency key.
+- A worker stops claiming once handlers have left four times `Concurrency`
+  transactions open after `CompleteTx`, and only reports it at shutdown.
 - Postgres is the single point of failure and the throughput ceiling.
 - All of this was tested on one machine: several processes, but no real network
   partitions between hosts.

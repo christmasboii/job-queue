@@ -21,6 +21,6 @@ Mistakes made here, and what fixed them.
 - **A test that fails must still clean up.** One leaked transactions and hung for five minutes instead of failing.
 - **Parent-death signals follow the thread** that started the child, not the process. `internal/proc` pins it.
 - **Workers use up to 4 connections each on top of the application's pool.** Running two crash tests at once ran the server out of connections.
-- **Shutdown hung on a transaction a handler forgot to close**, found by the separate verifier. Every wait during shutdown needs a deadline.
+- **Shutdown hung on a transaction a handler forgot to close**, found by the separate verifier. Every wait during shutdown needs a deadline. The judge then found a second way in: result writes failing while heartbeats succeed.
 - **`make X DB=...` was ignored when `DATABASE_URL` was exported** (`?=` keeps the environment's value). Dangerous for targets that drop a schema.
 - **Tests with leases of 100 to 300 ms failed on a busy machine.** Expire leases with SQL, or give them a second.
