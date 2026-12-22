@@ -28,12 +28,12 @@ amount to an account. The database is then checked for lost and repeated work.
 
 | | completion in the job's transaction | baseline: effect first, then completion |
 |---|---|---|
-| Workers killed / frozen | 40 / 9 | 41 / 9 |
-| Running jobs cut off by kills | 353 | 373 |
-| Jobs delivered again | 410 | 435 |
+| Workers killed / frozen | 41 / 9 | 41 / 9 |
+| Running jobs cut off by kills | 314 | 329 |
+| Jobs delivered again | 363 | 391 |
 | Jobs completed | 50,000 of 50,000 | 50,000 of 50,000 |
-| **Jobs applied twice** | **0** | **8** |
-| Account balances | exact | wrong in 8 accounts |
+| **Jobs applied twice** | **0** | **4** |
+| Account balances | exact | wrong in 4 accounts |
 
 Neither mode loses a job. The baseline is what a queue gives any handler whose
 effects are outside the queue's database: at-least-once delivery. How many repeats
@@ -47,12 +47,12 @@ the workers and Postgres 16 share one 4-core cloud VM, with `fsync` and
 
 | | jobs per second |
 |---|---|
-| Enqueue, 16 clients, one job per call | 9,285 (9,266 to 10,496) |
-| Enqueue, 4 clients, batches of 1,000 | 153,308 (151,897 to 155,789) |
-| Run no-op jobs, 1 worker process, concurrency 1 | 1,393 (1,326 to 1,444) |
-| Run no-op jobs, 1 worker process, concurrency 50 | 13,409 (11,970 to 14,010) |
-| The same, each job completed in its own transaction (`CompleteTx`) | x |
-| Run no-op jobs, 4 worker processes, concurrency 25 | 12,884 (12,379 to 12,921) |
+| Enqueue, 16 clients, one job per call | 9,483 (9,393 to 9,812) |
+| Enqueue, 4 clients, batches of 1,000 | 155,428 (148,523 to 161,699) |
+| Run no-op jobs, 1 worker process, concurrency 1 | 1,375 (1,360 to 1,429) |
+| Run no-op jobs, 1 worker process, concurrency 50 | 13,798 (13,502 to 13,827) |
+| The same, each job completed in its own transaction (`CompleteTx`) | 5,797 (5,745 to 6,064) |
+| Run no-op jobs, 4 worker processes, concurrency 25 | 14,494 (14,042 to 14,718) |
 
 More processes add little here, because everything shares the same four cores.
 Plain completions are written in batches. A transactional one is a commit of its own,
@@ -63,15 +63,15 @@ at a fixed arrival rate:
 
 | arrivals | p50 | p99 | max |
 |---|---|---|---|
-| 100/s | 3.2 ms (3.1 to 3.3) | 6.0 ms (5.9 to 6.7) | 8.5 ms (6.4 to 9.1) |
-| 500/s | 1.9 ms (1.8 to 1.9) | 5.7 ms (4.2 to 6.3) | 9.0 ms (7.6 to 10.3) |
-| 1,000/s | 1.8 ms (1.8 to 1.8) | 6.3 ms (5.5 to 8.8) | 14.3 ms (12.0 to 21.2) |
+| 100/s | 3.3 ms (3.2 to 3.3) | 7.7 ms (7.6 to 8.9) | 11.4 ms (10.1 to 22.6) |
+| 500/s | 2.0 ms (2.0 to 2.1) | 4.9 ms (4.7 to 12.7) | 11.9 ms (7.2 to 22.0) |
+| 1,000/s | 1.7 ms (1.6 to 1.9) | 5.5 ms (4.0 to 7.1) | 14.8 ms (11.0 to 15.5) |
 
 Each run is 3 seconds, so one hiccup on a shared VM moves the p99. An earlier round
 (commit fa35355) had single runs with a p99 of up to 68 ms.
 
 `SKIP LOCKED` against plain `FOR UPDATE`, in a minimal claim loop with 16 workers that
-differs in nothing else: 16,786 jobs/s against 6,924 (2.4x). With plain
+differs in nothing else: 16,888 jobs/s against 7,378 (2.3x). With plain
 `FOR UPDATE`, workers queue up behind each other for the same rows.
 
 The raw output is in [results/](results). To reproduce:
