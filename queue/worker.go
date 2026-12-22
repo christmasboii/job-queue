@@ -27,6 +27,11 @@ const enginePoolSize = 3
 // cancelGrace is how long handlers get to return after a shutdown cancels them.
 const cancelGrace = time.Second
 
+// maxUnwritten limits, as a multiple of Concurrency, the finished jobs whose
+// results are not in the database yet. Handlers can be faster than the writes,
+// and every unwritten result is a job that runs again if the worker dies.
+const maxUnwritten = 4
+
 const maxErrorLen = 2000
 
 var errShutdown = errors.New("queue: worker is shutting down")
@@ -41,7 +46,7 @@ type Worker struct {
 	started  atomic.Bool
 
 	wake       chan struct{} // jobs may be available
-	slotFreed  chan struct{} // a handler returned
+	slotFreed  chan struct{} // a handler returned or its result was written
 	resultsIn  chan struct{} // results has something new
 	handlersWG sync.WaitGroup
 
@@ -274,7 +279,8 @@ func (w *Worker) claimLoop(ctx, bg context.Context) {
 	mayHaveWork, failures := true, 0
 	for ctx.Err() == nil {
 		w.mu.Lock()
-		free := w.cfg.Concurrency - w.active
+		unwritten := len(w.runs) - w.active
+		free := min(w.cfg.Concurrency-w.active, w.cfg.Concurrency*maxUnwritten-unwritten)
 		w.mu.Unlock()
 		if mayHaveWork && free > 0 {
 			sent := time.Now()

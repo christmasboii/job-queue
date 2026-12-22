@@ -20,13 +20,15 @@ func (w *Worker) heartbeatLoop(ctx context.Context) {
 // heartbeatSQL renews the leases that are still ours. Locked rows are skipped:
 // a job is locked for as long as its handler's transaction stays open after
 // CompleteTx, and waiting for it would cost all the other jobs their leases.
-// The reaper skips locked rows too, so such a job cannot be taken away.
+// The reaper skips locked rows too, so such a job cannot be taken away. LATERAL
+// is there for the reason given at resultSQL.
 const heartbeatSQL = `
 WITH r AS MATERIALIZED (
 	SELECT * FROM unnest($1::bigint[], $2::int[]) r(id, attempt)
 ), ours AS MATERIALIZED (
-	SELECT j.id FROM r JOIN jobs j ON j.id = r.id AND j.attempt = r.attempt
-	WHERE j.state = 'running' FOR UPDATE OF j SKIP LOCKED
+	SELECT j.id FROM r CROSS JOIN LATERAL (
+		SELECT id FROM jobs WHERE id = r.id AND attempt = r.attempt AND state = 'running' FOR UPDATE SKIP LOCKED
+	) j
 ), renewed AS (
 	UPDATE jobs j SET lease_expires_at = now() + $3 * interval '1 second' FROM ours WHERE j.id = ours.id
 )

@@ -135,6 +135,10 @@ const backoffSQL = `least($2::float8, $1::float8 * power(2::float8,
 // transaction and would hold up every other job. The second half of
 // the answer shows the jobs as they were before, to tell why a result was not
 // applied. (Joining the halves here would be quadratic in the batch.)
+//
+// LATERAL makes the planner look up one job for each result. Given a plain join
+// and statistics from a moment when nothing was running, it read all the running
+// jobs first and compared every one with every result.
 const resultSQL = `
 WITH r AS MATERIALIZED (
 	SELECT * FROM unnest($3::bigint[], $4::int[], $5::text[], $6::text[]) r(id, attempt, op, err)
@@ -143,9 +147,9 @@ WITH r AS MATERIALIZED (
 			WHEN r.op = 'complete' THEN 'completed'
 			WHEN r.op = 'kill' OR r.op = 'fail' AND j.attempt >= j.max_attempts THEN 'dead'
 			ELSE 'available' END AS new_state
-	FROM r JOIN jobs j ON j.id = r.id AND j.attempt = r.attempt
-	WHERE j.state = 'running'
-	FOR UPDATE OF j SKIP LOCKED
+	FROM r CROSS JOIN LATERAL (
+		SELECT * FROM jobs WHERE id = r.id AND attempt = r.attempt AND state = 'running' FOR UPDATE SKIP LOCKED
+	) j
 ), done AS (
 	UPDATE jobs j SET
 		state = o.new_state,
@@ -232,6 +236,7 @@ func (w *Worker) resolve(r *run, outcome string) {
 	delete(w.runs, r.key())
 	r.expiry.Stop()
 	w.mu.Unlock()
+	signal(w.slotFreed)
 	r.cancel(nil)
 	w.cfg.Metrics.JobFinished(r.job.Queue, r.job.Kind, outcome, r.result.took)
 }
