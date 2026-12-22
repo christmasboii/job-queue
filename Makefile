@@ -1,8 +1,11 @@
 # test, race, chaos and bench need a Postgres that you can create schemas in:
 #   make race DB=postgres://user:pass@localhost:5432/scratch
-DB ?= postgres://postgres:postgres@localhost:5432/postgres
-export DATABASE_URL ?= $(DB)
-export TEST_DATABASE_URL ?= $(DB)
+# Without DB they use DATABASE_URL from the environment.
+ifndef DB
+DB := $(or $(DATABASE_URL),postgres://postgres:postgres@localhost:5432/postgres)
+endif
+export DATABASE_URL := $(DB)
+export TEST_DATABASE_URL := $(DB)
 
 .PHONY: build lint test race chaos bench up down
 

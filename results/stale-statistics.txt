@@ -1,0 +1,57 @@
+The statement that writes job results, for 1,000 results with 14,000 jobs running,
+when the table was last analyzed with no job running. Same planner settings as the
+engine. EXPLAIN ANALYZE, Postgres 16, 2026-12-22.
+
+Before (commit 65b6c73): a plain join.
+
+ Append  (cost=13.17..96.56 rows=11 width=58) (actual time=0.556..4429.681 rows=2000 loops=1)
+   CTE r
+     ->  Function Scan on r_1  (cost=0.01..0.11 rows=10 width=76) (actual time=0.366..0.609 rows=1000 loops=1)
+   CTE ours
+     ->  LockRows  (cost=0.29..4.67 rows=1 width=210) (actual time=0.413..4395.615 rows=1000 loops=1)
+           ->  Nested Loop  (cost=0.29..4.66 rows=1 width=210) (actual time=0.404..4392.520 rows=1000 loops=1)
+                 Join Filter: ((r_2.id = j_1.id) AND (r_2.attempt = j_1.attempt))
+                 Rows Removed by Join Filter: 13999000
+                 ->  Index Scan using jobs_running on jobs j_1  (cost=0.29..4.30 rows=1 width=22) (actual time=0.028..22.249 rows=14000 loops=1)
+                       Filter: (state = 'running'::text)
+                 ->  CTE Scan on r r_2  (cost=0.00..0.20 rows=10 width=176) (actual time=0.000..0.263 rows=1000 loops=14000)
+   CTE done
+     ->  Update on jobs j_2  (cost=0.29..8.39 rows=1 width=258) (actual time=0.552..4425.464 rows=1000 loops=1)
+           ->  Nested Loop  (cost=0.29..8.39 rows=1 width=258) (actual time=0.433..4407.380 rows=1000 loops=1)
+                 ->  CTE Scan on ours o  (cost=0.00..0.02 rows=1 width=232) (actual time=0.417..4398.169 rows=1000 loops=1)
+                 ->  Index Scan using jobs_pkey on jobs j_2  (cost=0.29..8.31 rows=1 width=66) (actual time=0.006..0.006 rows=1 loops=1000)
+                       Index Cond: (id = o.id)
+   ->  CTE Scan on done  (cost=0.00..0.03 rows=1 width=78) (actual time=0.555..4427.298 rows=1000 loops=1)
+   ->  Nested Loop  (cost=0.29..83.30 rows=10 width=56) (actual time=0.031..1.990 rows=1000 loops=1)
+         ->  CTE Scan on r  (cost=0.00..0.20 rows=10 width=12) (actual time=0.001..0.084 rows=1000 loops=1)
+         ->  Index Scan using jobs_pkey on jobs j  (cost=0.29..8.31 rows=1 width=22) (actual time=0.001..0.001 rows=1 loops=1000)
+               Index Cond: (id = r.id)
+ Planning Time: 1.638 ms
+ Execution Time: 4430.234 ms
+
+After: CROSS JOIN LATERAL.
+
+ Append  (cost=127.66..211.36 rows=20 width=67) (actual time=0.398..14.099 rows=2000 loops=1)
+   CTE r
+     ->  Function Scan on r_1  (cost=0.01..0.11 rows=10 width=76) (actual time=0.284..0.475 rows=1000 loops=1)
+   CTE ours
+     ->  Nested Loop  (cost=0.29..43.67 rows=10 width=104) (actual time=0.314..3.819 rows=1000 loops=1)
+           ->  CTE Scan on r r_2  (cost=0.00..0.20 rows=10 width=76) (actual time=0.285..0.723 rows=1000 loops=1)
+           ->  Subquery Scan on j_1  (cost=0.29..4.33 rows=1 width=16) (actual time=0.002..0.003 rows=1 loops=1000)
+                 ->  LockRows  (cost=0.29..4.32 rows=1 width=292) (actual time=0.002..0.002 rows=1 loops=1000)
+                       ->  Index Scan using jobs_running on jobs  (cost=0.29..4.31 rows=1 width=292) (actual time=0.002..0.002 rows=1 loops=1000)
+                             Index Cond: (id = r_2.id)
+                             Filter: ((attempt = r_2.attempt) AND (state = 'running'::text))
+   CTE done
+     ->  Update on jobs j_2  (cost=0.29..83.88 rows=10 width=258) (actual time=0.394..11.698 rows=1000 loops=1)
+           ->  Nested Loop  (cost=0.29..83.88 rows=10 width=258) (actual time=0.329..6.113 rows=1000 loops=1)
+                 ->  CTE Scan on ours o  (cost=0.00..0.20 rows=10 width=232) (actual time=0.318..4.396 rows=1000 loops=1)
+                 ->  Index Scan using jobs_pkey on jobs j_2  (cost=0.29..8.31 rows=1 width=66) (actual time=0.001..0.001 rows=1 loops=1000)
+                       Index Cond: (id = o.id)
+   ->  CTE Scan on done  (cost=0.00..0.30 rows=10 width=78) (actual time=0.398..12.289 rows=1000 loops=1)
+   ->  Nested Loop  (cost=0.29..83.30 rows=10 width=56) (actual time=0.011..1.622 rows=1000 loops=1)
+         ->  CTE Scan on r  (cost=0.00..0.20 rows=10 width=12) (actual time=0.000..0.098 rows=1000 loops=1)
+         ->  Index Scan using jobs_pkey on jobs j  (cost=0.29..8.31 rows=1 width=22) (actual time=0.001..0.001 rows=1 loops=1000)
+               Index Cond: (id = r.id)
+ Planning Time: 1.161 ms
+ Execution Time: 14.452 ms

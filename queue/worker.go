@@ -27,10 +27,10 @@ const enginePoolSize = 3
 // cancelGrace is how long handlers get to return after a shutdown cancels them.
 const cancelGrace = time.Second
 
-// maxUnwritten limits, as a multiple of Concurrency, the finished jobs whose
-// results are not in the database yet. Handlers can be faster than the writes,
+// maxHeld limits, as a multiple of Concurrency, the jobs a worker holds: those
+// running and those finished whose results are not in the database yet. Handlers can be faster than the writes,
 // and every unwritten result is a job that runs again if the worker dies.
-const maxUnwritten = 4
+const maxHeld = 4
 
 const maxErrorLen = 2000
 
@@ -72,7 +72,7 @@ type run struct {
 	started time.Time
 
 	// Guarded by Worker.mu.
-	leaseEnd time.Time // by the local monotonic clock, never later than the real one
+	leaseEnd time.Time // by the local monotonic clock; late only if the row is locked, which keeps the reaper off
 	expiry   *time.Timer
 	settled  bool // a heartbeat found the job lost or completed; stop renewing
 	result   *result
@@ -140,7 +140,8 @@ func (w *Worker) Handle(kind string, h Handler) {
 
 // Run works until ctx is cancelled, then shuts down gracefully and returns nil:
 // it stops claiming, gives running handlers DrainTimeout to finish, cancels the
-// rest, and makes the jobs they did not finish available to other workers.
+// rest, and makes the jobs they did not finish available to other workers. If a
+// handler left a transaction open after CompleteTx, Run waits one more Lease for it.
 // Being stopped this way does not count against a job's MaxAttempts: its
 // attempt number has been used, so its max_attempts goes up by one.
 //
@@ -279,8 +280,7 @@ func (w *Worker) claimLoop(ctx, bg context.Context) {
 	mayHaveWork, failures := true, 0
 	for ctx.Err() == nil {
 		w.mu.Lock()
-		unwritten := len(w.runs) - w.active
-		free := min(w.cfg.Concurrency-w.active, w.cfg.Concurrency*maxUnwritten-unwritten)
+		free := min(w.cfg.Concurrency-w.active, w.cfg.Concurrency*maxHeld-len(w.runs))
 		w.mu.Unlock()
 		if mayHaveWork && free > 0 {
 			sent := time.Now()

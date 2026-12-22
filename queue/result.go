@@ -51,10 +51,12 @@ func (w *Worker) finish(r *run, res result) {
 // batches grow with load and add no delay of their own.
 func (w *Worker) resultLoop(ctx context.Context, drained <-chan struct{}) {
 	failures, stopping := 0, false
+	var giveUp time.Time // on rows still locked, once stopping
 	for {
 		select {
 		case <-drained:
 			drained, stopping = nil, true
+			giveUp = time.Now().Add(w.cfg.Lease)
 		default:
 		}
 		w.mu.Lock()
@@ -71,13 +73,22 @@ func (w *Worker) resultLoop(ctx context.Context, drained <-chan struct{}) {
 			case <-w.resultsIn:
 			case <-drained:
 				drained, stopping = nil, true
+				giveUp = time.Now().Add(w.cfg.Lease)
 			}
 			continue
 		}
 		busy, err := w.writeResults(ctx, batch)
 		if err == nil {
 			failures = 0
-			if len(busy) > 0 {
+			if len(busy) > 0 && stopping && time.Now().After(giveUp) {
+				// Handlers that returned and left a transaction open. It ends
+				// with the process at the latest, and then the reaper of
+				// another worker takes the job, unless it was committed.
+				w.cfg.OnError(fmt.Errorf("queue: shutting down with %d finished jobs locked by open transactions", len(busy)))
+				for _, r := range busy {
+					w.resolve(r, outcomeLeaseLost)
+				}
+			} else if len(busy) > 0 {
 				time.AfterFunc(20*time.Millisecond, func() { w.requeue(busy) })
 			}
 			continue

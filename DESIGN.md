@@ -7,7 +7,8 @@ of machines, coordinate only through PostgreSQL.
 
 1. **No lost jobs.** `Enqueue` returns only after commit. From then on the job is
    in exactly one state, and a crash of any worker at any point leaves it either
-   finished or claimable again.
+   finished, claimable again, or `dead` if it has used up its attempts. An attempt
+   is spent by the claim, whether or not the handler got to run.
 2. **At-least-once delivery.** A worker that dies (or hangs) after doing the work
    but before reporting it causes a second delivery. No queue can avoid this for
    arbitrary side effects.
@@ -15,7 +16,8 @@ of machines, coordinate only through PostgreSQL.
    its effects and complete the job in one transaction (`Job.CompleteTx`). The
    completion is fenced by the attempt number, so a stale worker's whole
    transaction rolls back.
-4. **Idempotent enqueue.** The same `(queue, idempotency_key)` yields one job.
+4. **Idempotent enqueue.** The same `(queue, idempotency_key)` yields one job. While
+   an `EnqueueTx` with a key is uncommitted, others using that key wait for it.
 
 Not guaranteed: ordering (priority is best effort across workers, and a steady
 stream of high priority work can starve low priority work), or survival of data
@@ -27,7 +29,7 @@ Postgres itself loses.
         ^                  |  |---cancel error / attempts used up--> dead
         |--retry w/ backoff|                                          |
         |---------------------- manual retry -------------------------|
-    available --cancel--> cancelled
+    available --cancel--> cancelled --manual retry--> available
 
 A scheduled job is `available` with `run_at` in the future; there is no promoter.
 
@@ -57,9 +59,9 @@ A reaper in every worker process returns expired `running` jobs to `available`
 (with backoff), or to `dead` when attempts are used up, so a job that kills its
 worker every time cannot loop forever.
 
-Every write by a worker has `WHERE id=$1 AND state='running' AND attempt=$2`.
+Every write by a worker about its own attempt has `WHERE id=$1 AND state='running' AND attempt=$2`.
 `attempt` only ever rises, manual retry included, so it works as a fencing token.
-Zero rows means the attempt is stale.
+A `CompleteTx` that matches no row means the attempt is stale.
 
 Heartbeats, result writes and the reaper skip locked rows. A handler's
 transaction that is still open after `CompleteTx` holds its job's row lock, and
@@ -72,9 +74,9 @@ and TCP keepalives to bound that.
 
 Completions and failures are written in batches: at once when idle, and whatever
 arrives during a write goes into the next one. When the database is down they are
-retried until it answers. At most four times `Concurrency` results may be waiting;
-beyond that the worker stops claiming, since every unwritten result is a job that
-runs again if the worker dies.
+retried until it answers. A worker holds at most four times `Concurrency` jobs,
+running or waiting for their result to be written, and stops claiming beyond that:
+every unwritten result is a job that runs again if the worker dies.
 
 ## Connections
 
@@ -85,7 +87,9 @@ the table was empty would otherwise be kept after a backlog has built up.
 
 ## Shutdown
 
-Stop claiming, wait up to `DrainTimeout`, cancel what is left, release it. A
+Stop claiming, wait up to `DrainTimeout`, cancel what is left, release it. A job
+locked by a transaction its handler forgot is given one more lease, then left to
+the reapers of other workers. A
 release raises `max_attempts` by one, so deploys do not use up a job's attempts.
 
 ## Retries

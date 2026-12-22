@@ -112,10 +112,10 @@ func TestUnwrittenResultsHoldBackClaims(t *testing.T) {
 		return err
 	}})
 	t.Cleanup(unlock) // before the worker stops, which waits for the results
-	eventually(t, "the limit is reached", func() bool { return claimed() >= maxUnwritten })
+	eventually(t, "the limit is reached", func() bool { return claimed() >= maxHeld })
 	time.Sleep(10 * cfg.PollInterval)
-	if n := claimed(); n != maxUnwritten {
-		t.Errorf("%d jobs claimed with %d results waiting", n, maxUnwritten)
+	if n := claimed(); n != maxHeld {
+		t.Errorf("%d jobs claimed with %d results waiting", n, maxHeld)
 	}
 	close(release)
 	unlock()

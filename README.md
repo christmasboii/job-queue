@@ -4,7 +4,8 @@ A distributed job queue in Go on PostgreSQL. Any number of API servers and worke
 processes, on any number of machines, coordinate only through the database.
 
 - **No lost jobs:** a worker can be killed at any instant; its jobs are leased, and
-  go to another worker when the lease runs out
+  go to another worker when the lease runs out (or to the
+  dead-letter state, if they have used up their attempts)
 - **No double effects:** a handler can commit its database writes and the job's
   completion in one transaction, fenced so that a stale worker's write rolls back
 - **Priorities, delayed jobs, cron schedules, idempotent enqueue**
@@ -52,9 +53,10 @@ the workers and Postgres 16 share one 4-core cloud VM, with `fsync` and
 | Run no-op jobs, 1 worker process, concurrency 50 | 13,301 (12,670 to 13,359) |
 | Run no-op jobs, 4 worker processes, concurrency 25 | 13,267 (12,993 to 14,063) |
 
-More processes add nothing here, because one machine's cores are already full.
+More processes add little here, because everything shares the same four cores.
 
-Time from when a job was due to be sent until it finished, at a fixed arrival rate:
+Time from when a job was due to be sent until its completion began to be written,
+at a fixed arrival rate:
 
 | arrivals | p50 | p99 | max |
 |---|---|---|---|
@@ -78,13 +80,13 @@ bin/bench -database postgres://... -drain-jobs 100000 -out results/bench.json   
 
 ### A bug the benchmark found
 
-Every test was green when the first benchmark run failed: 11,444 jobs had run twice
-with no faults injected. Two causes:
+Every test was green when the first benchmark run failed: thousands of jobs had run
+twice with no faults injected. Two causes:
 
 1. With statistics from a moment when nothing was running, Postgres planned the
    result write as a comparison of every running job with every result: 4.4 s for
-   1,000 results. Leases expired meanwhile. Forcing one index lookup per result
-   brought it to 14 ms.
+   1,000 results ([plans](results/stale-statistics.txt)). Leases expired meanwhile.
+   Forcing one index lookup per result brought it to 14 ms.
 2. Nothing limited how many finished jobs could wait for that write. Workers now
    stop claiming when too many are waiting.
 
@@ -100,10 +102,12 @@ or, with Go 1.27 and a Postgres of your own:
 
 ```bash
 export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres
-go run ./cmd/jobqueue migrate
-go run ./cmd/jobqueue serve &
-go run ./cmd/jobqueue worker &
+go build -o bin/ ./cmd/jobqueue
+bin/jobqueue migrate
+bin/jobqueue serve     # in a second terminal: bin/jobqueue worker
+```
 
+```bash
 curl -s localhost:8080/v1/jobs -d '{"kind":"noop","priority":5}'
 curl -s localhost:8080/v1/jobs -H 'Idempotency-Key: order-1001' -d '{"kind":"noop"}'
 curl -s 'localhost:8080/v1/jobs?state=dead'
@@ -140,7 +144,7 @@ err := w.Run(ctx) // until ctx is cancelled, then drains
 | POST | `/v1/jobs/batch` | up to 1,000 at once |
 | GET | `/v1/jobs`, `/v1/jobs/{id}` | list by `queue` and `state`, or get one |
 | POST | `/v1/jobs/{id}/retry` | dead or cancelled jobs |
-| POST | `/v1/jobs/{id}/cancel` | jobs that have not started |
+| POST | `/v1/jobs/{id}/cancel` | jobs that are waiting, scheduled or between retries |
 | GET | `/v1/stats` | counts and oldest due job by queue |
 | GET, PUT, DELETE | `/v1/schedules`, `/v1/schedules/{name}` | cron schedules (UTC) |
 | GET | `/healthz`, `/readyz`, `/metrics` | |
@@ -168,4 +172,9 @@ cause its fault fails instead of passing.
   partitions between hosts.
 - Priorities are strict, so a steady stream of urgent jobs can starve the rest.
 - `/v1/stats` and `/metrics` on the API read the whole jobs table. Prune finished jobs
-  and scrape slowly.
+  (`Client.Prune` in the Go package) and scrape slowly.
+- An attempt is spent when a job is claimed. A job whose worker keeps dying ends up
+  dead even if its handler never got to run. It is kept and can be retried.
+- Each worker process uses up to 4 connections beyond the application's pool. If
+  handlers cannot get a connection they fail and use up attempts, so size
+  `max_connections` for it, and `max_attempts` for the longest outage to ride out.

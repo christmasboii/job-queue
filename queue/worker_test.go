@@ -77,7 +77,7 @@ func TestCompleteTx(t *testing.T) {
 	exec(t, pool, `CREATE TABLE effects (job bigint)`)
 	c, m := NewClient(pool), &recorder{}
 	cfg := testConfig(t)
-	cfg.Lease = 300 * time.Millisecond
+	cfg.Lease = time.Second
 	cfg.Metrics = m
 	work := func(ctx context.Context, j *Job, commit bool) error {
 		tx, err := pool.Begin(ctx)
@@ -194,10 +194,10 @@ func TestReaper(t *testing.T) {
 
 	crashed := testConfig(t)
 	crashed.ID = "crashed"
-	crashed.Lease = 100 * time.Millisecond
 	if got, err := newEngine(t, pool, crashed, "k").claim(t.Context(), 2); err != nil || len(got) != 2 {
 		t.Fatalf("%v %v", got, err)
 	}
+	exec(t, pool, `UPDATE jobs SET lease_expires_at = now() - interval '1 second'`)
 	startWorker(t, pool, cfg, map[string]Handler{"k": func(context.Context, *Job) error { return nil }})
 	if j := waitState(t, c, spare.ID, StateCompleted); j.Attempt != 2 {
 		t.Errorf("recovered job completed at attempt %d", j.Attempt)
@@ -647,5 +647,49 @@ func TestHandlersCannotStarveHeartbeats(t *testing.T) {
 		if j := waitState(t, c, r.Job.ID, StateCompleted); j.Attempt != 1 {
 			t.Errorf("took %d attempts", j.Attempt)
 		}
+	}
+}
+
+// A handler that returns and leaves its transaction open keeps its job locked
+// for as long as the process lives. Stopping must not wait for that.
+func TestStopWithForgottenTransaction(t *testing.T) {
+	t.Parallel()
+	pool := newPool(t)
+	c, m := NewClient(pool), &recorder{}
+	cfg := testConfig(t)
+	cfg.Lease = 500 * time.Millisecond
+	cfg.Metrics = m
+	forgotten := make(chan pgx.Tx, 1)
+	stop := startWorker(t, pool, cfg, map[string]Handler{"k": func(ctx context.Context, j *Job) error {
+		if j.Attempt > 1 {
+			return nil
+		}
+		tx, err := pool.Begin(context.WithoutCancel(ctx))
+		if err != nil {
+			return err
+		}
+		err = j.CompleteTx(ctx, tx)
+		forgotten <- tx
+		return err
+	}})
+	id := mustEnqueue(t, c, EnqueueParams{Kind: "k"}).ID
+	tx := receive(t, forgotten, "the handler")
+	stopped := make(chan bool, 1)
+	go func() { stop(); stopped <- true }()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Error("Run still waits for the forgotten transaction")
+	}
+	if err := tx.Rollback(context.Background()); err != nil {
+		t.Error(err)
+	}
+	if m.outcome(outcomeLeaseLost) != 1 {
+		t.Errorf("outcomes %v", m.outcomes)
+	}
+	cfg.Metrics = nil
+	startWorker(t, pool, cfg, map[string]Handler{"k": func(context.Context, *Job) error { return nil }})
+	if j := waitState(t, c, id, StateCompleted); j.Attempt != 2 {
+		t.Errorf("completed at attempt %d, want 2", j.Attempt)
 	}
 }
