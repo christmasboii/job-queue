@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// State is where a job is in its life. See DESIGN.md for the transitions.
 type State string
 
 const (
@@ -33,7 +34,7 @@ var (
 )
 
 // EnqueueParams describes a job. Kind is required; zero values elsewhere mean
-// defaults.
+// defaults. Queue, Kind and IdempotencyKey are limited to 255 bytes.
 type EnqueueParams struct {
 	Queue          string          `json:"queue,omitempty"`
 	Kind           string          `json:"kind"`
@@ -71,6 +72,8 @@ type EnqueueResult struct {
 	Duplicate bool   `json:"duplicate"`
 }
 
+// Schedule enqueues a job at every tick of a cron spec. See UpsertSchedule for
+// what NextRunAt means as input.
 type Schedule struct {
 	Name        string          `json:"name"`
 	Cron        string          `json:"cron"` // five fields or @every, UTC
@@ -96,7 +99,8 @@ type Handler func(ctx context.Context, job *Job) error
 
 // Metrics receives worker events. Implementations must be safe for concurrent use.
 type Metrics interface {
-	// JobFinished: outcome is completed, retried, dead or lease_lost.
+	// JobFinished: outcome is completed, retried (including released by a
+	// stopping worker), dead or lease_lost.
 	JobFinished(queue, kind, outcome string, run time.Duration)
 	// JobClaimed: wait is claim time minus run_at.
 	JobClaimed(queue, kind string, wait time.Duration)
@@ -124,31 +128,3 @@ type WorkerConfig struct {
 
 // Tx is the transaction type used by the *Tx methods.
 type Tx = pgx.Tx
-
-/* Signatures implemented in the rest of the package:
-
-func Migrate(ctx, pool *pgxpool.Pool) error                         // idempotent, safe to run concurrently (advisory lock)
-func NewClient(pool *pgxpool.Pool) *Client
-func (c *Client) Enqueue(ctx, p EnqueueParams) (EnqueueResult, error)
-func (c *Client) EnqueueTx(ctx, tx Tx, p EnqueueParams) (EnqueueResult, error)   // outbox-style: job exists iff tx commits
-func (c *Client) EnqueueBatch(ctx, ps []EnqueueParams) ([]EnqueueResult, error)  // one tx, same order as input; duplicates inside the batch handled
-func (c *Client) Get(ctx, id int64) (JobRow, error)
-func (c *Client) List(ctx, f ListFilter) ([]JobRow, error)          // ListFilter{Queue string; State State; BeforeID int64; Limit int}, newest first
-func (c *Client) Retry(ctx, id int64) (JobRow, error)               // dead or cancelled -> available, attempt keeps rising, max_attempts = attempt + original allowance
-func (c *Client) Cancel(ctx, id int64) (JobRow, error)              // available only, else ErrInvalidState
-func (c *Client) Stats(ctx) ([]QueueStats, error)
-func (c *Client) Prune(ctx, olderThan time.Duration, limit int) (int64, error)   // completed and cancelled only, never dead
-func (c *Client) UpsertSchedule(ctx, s Schedule) (Schedule, error)
-func (c *Client) DeleteSchedule(ctx, name string) error
-func (c *Client) ListSchedules(ctx) ([]Schedule, error)
-
-func NewWorker(pool *pgxpool.Pool, cfg WorkerConfig) *Worker
-func (w *Worker) Handle(kind string, h Handler)                     // before Run
-func (w *Worker) Run(ctx) error                                     // blocks; nil after clean shutdown. Survives database outages.
-func Permanent(err error) error
-
-type Job struct { JobRow; ... }
-func (j *Job) CompleteTx(ctx, tx Tx) error                          // ErrLeaseLost if fenced; caller must then roll back
-
-A job whose kind has no handler in this worker is never claimed by it.
-*/

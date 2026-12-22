@@ -1,0 +1,36 @@
+# test, race, chaos and bench need a Postgres that you can create schemas in:
+#   make race DB=postgres://user:pass@localhost:5432/scratch
+DB ?= postgres://postgres:postgres@localhost:5432/postgres
+export DATABASE_URL ?= $(DB)
+export TEST_DATABASE_URL ?= $(DB)
+
+.PHONY: build lint test race chaos bench up down
+
+build:
+	mkdir -p bin results
+	go build -o bin/ ./cmd/...
+
+lint:
+	go vet ./...
+	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+test:
+	go test ./...
+
+race:
+	go test -race ./...
+
+# Drops and recreates the schema jq_chaos. About a minute for each mode.
+chaos: build
+	bin/chaos -mode tx -out results/chaos-tx.json
+	bin/chaos -mode naive -out results/chaos-naive.json
+
+# Drops and recreates the schema jq_bench. Run it on a quiet machine.
+bench: build
+	bin/bench -out results/bench.json
+
+up:
+	docker compose up --build -d
+
+down:
+	docker compose down

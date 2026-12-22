@@ -1,0 +1,58 @@
+# For trying the queue out. The password is not a secret, and Postgres is not
+# published outside this network.
+x-app: &app
+  build: .
+  image: job-queue
+  environment: &env
+    DATABASE_URL: postgres://jobqueue:jobqueue@db:5432/jobqueue?sslmode=disable
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: jobqueue
+      POSTGRES_PASSWORD: jobqueue
+      POSTGRES_DB: jobqueue
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: during first start the image runs a temporary server that
+      # answers on the socket only and then goes away.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "jobqueue"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ["serve", "-addr", ":8080"]
+    environment:
+      <<: *env
+      API_TOKEN: ${API_TOKEN:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: ["worker", "-metrics-addr", ":9090"]
+    restart: unless-stopped
+    stop_grace_period: 30s # longer than the worker's 20s drain
+    deploy:
+      replicas: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  data:
