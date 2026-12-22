@@ -1,0 +1,171 @@
+# job-queue
+
+A distributed job queue in Go on PostgreSQL. Any number of API servers and worker
+processes, on any number of machines, coordinate only through the database.
+
+- **No lost jobs:** a worker can be killed at any instant; its jobs are leased, and
+  go to another worker when the lease runs out
+- **No double effects:** a handler can commit its database writes and the job's
+  completion in one transaction, fenced so that a stale worker's write rolls back
+- **Priorities, delayed jobs, cron schedules, idempotent enqueue**
+- **Retries** with exponential backoff and jitter, then a **dead-letter** state that
+  can be inspected and retried
+- **Graceful shutdown** that hands unfinished jobs back
+- HTTP API, Prometheus metrics, Docker Compose stack, CI
+
+The queue is written here on `FOR UPDATE SKIP LOCKED`, not wrapped around an
+existing queue library. [DESIGN.md](DESIGN.md) explains how it works and why.
+
+## Results
+
+### Killing workers under load
+
+`cmd/chaos` runs 50,000 jobs through 6 worker processes while it kills random
+workers with `SIGKILL` and freezes others with `SIGSTOP` for twice the lease, so
+that they wake up and try to finish jobs someone else now owns. Each job adds an
+amount to an account. The database is then checked for lost and repeated work.
+
+| | completion in the job's transaction | baseline: effect first, then completion |
+|---|---|---|
+| Workers killed / frozen | 41 / 9 | 41 / 9 |
+| Running jobs cut off by kills | 404 | 394 |
+| Jobs delivered again | 467 | 447 |
+| Jobs completed | 50,000 of 50,000 | 50,000 of 50,000 |
+| **Jobs applied twice** | **0** | **14** |
+| Account balances | exact | wrong in 14 accounts |
+
+Neither mode loses a job. The baseline is what a queue gives any handler whose
+effects are outside the queue's database: at-least-once delivery. How many repeats
+it shows depends on where the kills land and varies from run to run.
+
+### Speed
+
+Medians of 3 runs, with the lowest and highest in brackets. The load generator,
+the workers and Postgres 16 share one 4-core cloud VM, with `fsync` and
+`synchronous_commit` on.
+
+| | jobs per second |
+|---|---|
+| Enqueue, 16 clients, one job per call | 8,973 (8,475 to 9,093) |
+| Enqueue, 4 clients, batches of 1,000 | 132,477 (131,070 to 135,643) |
+| Run no-op jobs, 1 worker process, concurrency 1 | 1,316 (1,252 to 1,390) |
+| Run no-op jobs, 1 worker process, concurrency 50 | 13,301 (12,670 to 13,359) |
+| Run no-op jobs, 4 worker processes, concurrency 25 | 13,267 (12,993 to 14,063) |
+
+More processes add nothing here, because one machine's cores are already full.
+
+Time from when a job was due to be sent until it finished, at a fixed arrival rate:
+
+| arrivals | p50 | p99 | max |
+|---|---|---|---|
+| 100/s | 3.5 ms (3.4 to 3.6) | 12.5 ms (7.9 to 17.6) | 27.3 ms (12.6 to 28.3) |
+| 500/s | 2.0 ms (2.0 to 2.2) | 10.0 ms (5.3 to 26.7) | 16.0 ms (12.2 to 44.0) |
+| 1,000/s | 1.8 ms (1.7 to 1.9) | 6.4 ms (4.9 to 68.2) | 16.7 ms (9.0 to 86.2) |
+
+The p99 ranges are wide: each run is 3 seconds, and one hiccup on a shared VM is
+enough to move it.
+
+`SKIP LOCKED` against plain `FOR UPDATE`, in a minimal claim loop with 16 workers
+that differs in nothing else: 16,106 jobs/s against 7,044 (2.3x). With plain
+`FOR UPDATE`, workers queue up behind each other for the same rows.
+
+The raw output is in [results/](results). To reproduce:
+
+```bash
+make chaos DB=postgres://...    # 2 minutes; uses its own schema
+bin/bench -database postgres://... -drain-jobs 100000 -out results/bench.json    # 4 minutes
+```
+
+### A bug the benchmark found
+
+Every test was green when the first benchmark run failed: 11,444 jobs had run twice
+with no faults injected. Two causes:
+
+1. With statistics from a moment when nothing was running, Postgres planned the
+   result write as a comparison of every running job with every result: 4.4 s for
+   1,000 results. Leases expired meanwhile. Forcing one index lookup per result
+   brought it to 14 ms.
+2. Nothing limited how many finished jobs could wait for that write. Workers now
+   stop claiming when too many are waiting.
+
+Both have regression tests that fail on the old code.
+
+## Quick start
+
+```bash
+docker compose up --build    # Postgres, API on :8080, 3 workers
+```
+
+or, with Go 1.27 and a Postgres of your own:
+
+```bash
+export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres
+go run ./cmd/jobqueue migrate
+go run ./cmd/jobqueue serve &
+go run ./cmd/jobqueue worker &
+
+curl -s localhost:8080/v1/jobs -d '{"kind":"noop","priority":5}'
+curl -s localhost:8080/v1/jobs -H 'Idempotency-Key: order-1001' -d '{"kind":"noop"}'
+curl -s 'localhost:8080/v1/jobs?state=dead'
+curl -s localhost:8080/v1/stats
+```
+
+The binary's worker knows three demo kinds: `noop`, `sleep` and `fail`. Real
+workers use the package:
+
+```go
+w := queue.NewWorker(pool, queue.WorkerConfig{Concurrency: 20})
+
+w.Handle("credit", func(ctx context.Context, job *queue.Job) error {
+    var p Credit
+    if err := json.Unmarshal(job.Payload, &p); err != nil {
+        return queue.Permanent(err) // retrying cannot help
+    }
+    return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+        if _, err := tx.Exec(ctx, `UPDATE accounts SET balance = balance + $1 WHERE id = $2`, p.Amount, p.Account); err != nil {
+            return err
+        }
+        return job.CompleteTx(ctx, tx) // both commit, or neither does
+    })
+})
+
+err := w.Run(ctx) // until ctx is cancelled, then drains
+```
+
+## HTTP API
+
+| Method | Path | |
+|---|---|---|
+| POST | `/v1/jobs` | enqueue; 201, or 200 if the idempotency key is known |
+| POST | `/v1/jobs/batch` | up to 1,000 at once |
+| GET | `/v1/jobs`, `/v1/jobs/{id}` | list by `queue` and `state`, or get one |
+| POST | `/v1/jobs/{id}/retry` | dead or cancelled jobs |
+| POST | `/v1/jobs/{id}/cancel` | jobs that have not started |
+| GET | `/v1/stats` | counts and oldest due job by queue |
+| GET, PUT, DELETE | `/v1/schedules`, `/v1/schedules/{name}` | cron schedules (UTC) |
+| GET | `/healthz`, `/readyz`, `/metrics` | |
+
+Set `API_TOKEN` to require a bearer token on `/v1`.
+
+## Tests
+
+```bash
+TEST_DATABASE_URL=postgres://... go test -race ./...
+```
+
+`queue/` and `internal/` hold the unit and integration tests, against a real
+Postgres. [evals/](evals) holds 18 black-box acceptance tests written from the
+design without looking at the code: killed and frozen processes, dropped
+connections, racing producers, jobs that crash their worker. A test that could not
+cause its fault fails instead of passing.
+
+## Limits
+
+- Exactly-once holds for effects in the same database only. Anything else, such as
+  sending an email, is at-least-once and needs its own idempotency key.
+- Postgres is the single point of failure and the throughput ceiling.
+- All of this was tested on one machine: several processes, but no real network
+  partitions between hosts.
+- Priorities are strict, so a steady stream of urgent jobs can starve the rest.
+- `/v1/stats` and `/metrics` on the API read the whole jobs table. Prune finished jobs
+  and scrape slowly.

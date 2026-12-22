@@ -8,3 +8,16 @@ Read DESIGN.md first; `queue/api.go` is the public contract.
 - README numbers must come from a committed file under `results/`.
 
 ## Lessons
+
+Mistakes made here, and what fixed them.
+
+- **A plan that was right in tests was quadratic under load.** With statistics from a moment when nothing was running, a join of results to jobs compared every running job with every result: 4.4 s for 1,000 results instead of 14 ms, so leases expired and jobs ran twice. Use `CROSS JOIN LATERAL` to force one lookup per row, and test with stale statistics.
+- **No backpressure.** Handlers faster than result writes piled up 13,876 unwritten results. Claims now stop at `maxUnwritten`.
+- **Only the benchmark found both.** Every unit test, eval and crash test was green. Benchmarks must also check correctness (no job may run twice in a run without faults).
+- **The first claim query locked rows at every priority**, because the planner sorted after the join. Sort before the join as well.
+- **Shutdown during a database outage hung**: the result loop checked for shutdown only when it had nothing to write.
+- **The crash test once passed while proving nothing**: no kill had hit a running job. Fault tests must fail when the fault did not happen.
+- **A deadlock test passed with the fix removed**: 200 keys were too few, 2,000 catch it. Break the code to check a new test.
+- **A test that fails must still clean up.** One leaked transactions and hung for five minutes instead of failing.
+- **Parent-death signals follow the thread** that started the child, not the process. `internal/proc` pins it.
+- **Workers use up to 4 connections each on top of the application's pool.** Running two crash tests at once ran the server out of connections.

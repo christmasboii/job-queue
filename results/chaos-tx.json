@@ -1,0 +1,53 @@
+{
+  "config": {
+    "schema": "jq_chaos",
+    "mode": "tx",
+    "jobs": 50000,
+    "workers": 6,
+    "concurrency": 15,
+    "seed": 1
+  },
+  "durations": {
+    "lease": "2s",
+    "load": "50s",
+    "mean_between_kills": "1.2s",
+    "mean_between_stalls": "6s",
+    "stall": "4s",
+    "work_per_job": "0 to 100ms"
+  },
+  "date": "2026-12-22T17:27:52Z",
+  "elapsed_seconds": 52.259820892,
+  "enqueued": 50000,
+  "enqueued_sum": 25072402,
+  "worker_processes_started": 47,
+  "kills": 41,
+  "kills_that_hit_running_jobs": 40,
+  "running_jobs_cut_off_by_kills": 404,
+  "stalls": 9,
+  "stalls_that_hit_running_jobs": 8,
+  "stalled_jobs_taken_over_before_wakeup": 70,
+  "result": {
+    "jobs_in_database": 50000,
+    "completed": 50000,
+    "dead": 0,
+    "running": 0,
+    "available": 0,
+    "cancelled": 0,
+    "effect_rows": 50000,
+    "jobs_without_effect": 0,
+    "jobs_with_double_effect": 0,
+    "extra_effects": 0,
+    "effects_without_job": 0,
+    "expected_balance": 25072402,
+    "actual_balance": 25072402,
+    "accounts_with_wrong_balance": 0,
+    "redelivered_jobs": 467,
+    "redelivered_jobs_whose_last_failure_was_an_error": 0,
+    "redeliveries": 471,
+    "max_attempt": 3,
+    "fenced_attempts": 70,
+    "fenced_tx_rolled_back": 1
+  },
+  "violations": [],
+  "vacuous": []
+}
