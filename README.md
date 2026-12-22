@@ -28,12 +28,12 @@ amount to an account. The database is then checked for lost and repeated work.
 
 | | completion in the job's transaction | baseline: effect first, then completion |
 |---|---|---|
-| Workers killed / frozen | 41 / 9 | 41 / 9 |
-| Running jobs cut off by kills | 404 | 394 |
-| Jobs delivered again | 467 | 447 |
+| Workers killed / frozen | 40 / 9 | 41 / 9 |
+| Running jobs cut off by kills | 353 | 373 |
+| Jobs delivered again | 410 | 435 |
 | Jobs completed | 50,000 of 50,000 | 50,000 of 50,000 |
-| **Jobs applied twice** | **0** | **14** |
-| Account balances | exact | wrong in 14 accounts |
+| **Jobs applied twice** | **0** | **8** |
+| Account balances | exact | wrong in 8 accounts |
 
 Neither mode loses a job. The baseline is what a queue gives any handler whose
 effects are outside the queue's database: at-least-once delivery. How many repeats
@@ -47,11 +47,11 @@ the workers and Postgres 16 share one 4-core cloud VM, with `fsync` and
 
 | | jobs per second |
 |---|---|
-| Enqueue, 16 clients, one job per call | 8,973 (8,475 to 9,093) |
-| Enqueue, 4 clients, batches of 1,000 | 132,477 (131,070 to 135,643) |
-| Run no-op jobs, 1 worker process, concurrency 1 | 1,316 (1,252 to 1,390) |
-| Run no-op jobs, 1 worker process, concurrency 50 | 13,301 (12,670 to 13,359) |
-| Run no-op jobs, 4 worker processes, concurrency 25 | 13,267 (12,993 to 14,063) |
+| Enqueue, 16 clients, one job per call | 9,285 (9,266 to 10,496) |
+| Enqueue, 4 clients, batches of 1,000 | 153,308 (151,897 to 155,789) |
+| Run no-op jobs, 1 worker process, concurrency 1 | 1,393 (1,326 to 1,444) |
+| Run no-op jobs, 1 worker process, concurrency 50 | 13,409 (11,970 to 14,010) |
+| Run no-op jobs, 4 worker processes, concurrency 25 | 12,884 (12,379 to 12,921) |
 
 More processes add little here, because everything shares the same four cores.
 
@@ -60,15 +60,16 @@ at a fixed arrival rate:
 
 | arrivals | p50 | p99 | max |
 |---|---|---|---|
-| 100/s | 3.5 ms (3.4 to 3.6) | 12.5 ms (7.9 to 17.6) | 27.3 ms (12.6 to 28.3) |
-| 500/s | 2.0 ms (2.0 to 2.2) | 10.0 ms (5.3 to 26.7) | 16.0 ms (12.2 to 44.0) |
-| 1,000/s | 1.8 ms (1.7 to 1.9) | 6.4 ms (4.9 to 68.2) | 16.7 ms (9.0 to 86.2) |
+| 100/s | 3.2 ms (3.1 to 3.3) | 6.0 ms (5.9 to 6.7) | 8.5 ms (6.4 to 9.1) |
+| 500/s | 1.9 ms (1.8 to 1.9) | 5.7 ms (4.2 to 6.3) | 9.0 ms (7.6 to 10.3) |
+| 1,000/s | 1.8 ms (1.8 to 1.8) | 6.3 ms (5.5 to 8.8) | 14.3 ms (12.0 to 21.2) |
 
-The p99 ranges are wide: each run is 3 seconds, and one hiccup on a shared VM is
-enough to move it.
+Each run is 3 seconds, so one hiccup on a shared VM moves the p99. An earlier round
+(commit fa35355) had single runs with a p99 of up to 68 ms.
 
 `SKIP LOCKED` against plain `FOR UPDATE`, in a minimal claim loop with 16 workers
-that differs in nothing else: 16,106 jobs/s against 7,044 (2.3x). With plain
+that
+differs in nothing else: 16,786 jobs/s against 6,924 (2.4x). With plain
 `FOR UPDATE`, workers queue up behind each other for the same rows.
 
 The raw output is in [results/](results). To reproduce:
