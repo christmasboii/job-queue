@@ -60,6 +60,9 @@ func (d deps) event(job *queue.Job, name string) error {
 	defer cancel()
 	_, err := d.pool.Exec(ctx, `INSERT INTO events(job_id, attempt, worker, name) VALUES ($1,$2,$3,$4)`,
 		job.ID, job.Attempt, d.id, name)
+	if err != nil { // say so: the test will otherwise see a delivery that never was
+		fmt.Fprintf(os.Stderr, "eval: event %s of job %d not recorded: %v\n", name, job.ID, err)
+	}
 	return err
 }
 

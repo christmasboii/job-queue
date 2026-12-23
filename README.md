@@ -203,7 +203,7 @@ it in the tab's sessionStorage. Writes from other websites are refused.
 ## Tests
 
 ```bash
-TEST_DATABASE_URL=postgres://... go test -race -p 1 -parallel 4 ./...
+TEST_DATABASE_URL=postgres://... go test -race -p 1 -parallel 2 ./...
 ```
 
 `queue/` and `internal/` hold the unit and integration tests, against a real

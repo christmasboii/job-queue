@@ -2,7 +2,7 @@
 
 Read DESIGN.md first; `queue/api.go` is the public contract.
 
-- Tests need Postgres: `TEST_DATABASE_URL=postgres://... go test -race -p 1 -parallel 4 ./...`. Each test makes its own schema.
+- Tests need Postgres: `TEST_DATABASE_URL=postgres://... go test -race -p 1 -parallel 2 ./...`. Each test makes its own schema.
 - Every worker write must be fenced by `id`, `state='running'` and `attempt`.
 - Use the database clock for leases, never the worker's.
 - README numbers must come from a committed file under `results/`.
@@ -31,6 +31,7 @@ Mistakes made here, and what fixed them.
 - **The dashboard looked broken after one slow answer**: its pause between polls could exceed its own "stale" limit. Keep any backoff below the staleness limit.
 - **A retry test passed with the notification removed**, because busy workers claim again anyway. Test wakeups on an idle worker with a one-hour poll interval.
 - **Grouping by a computed time bucket cost 505 ms instead of 210 ms**: Postgres expected 986,000 groups. Two plain queries are faster.
-- **Tests passed here and failed in CI with "too many clients"**: this server allowed 200 connections, a stock one 100. Hence `-p 1 -parallel 4`.
+- **Tests passed here and failed in CI with "too many clients"**: this server allowed 200 connections, a stock one 100. `-parallel 4` then passed once and failed on the next run of the same commit, because which tests overlap is chance. Add up the peaks of the greediest tests (34 + 32 of 100) instead of trusting one green run. Hence `-p 1 -parallel 2`.
+- **"All checks passed" was reported before main's own run had finished**, and it failed. A green branch is not a green main: wait for the run on main.
 - **The first recovery figure flattered us.** "First job completed after failover" was a job already running when the primary died, and the slow engine scored the same 4.3 s. Before publishing a figure, check that the broken version gets a worse one.
 - **A worker stopped by leaked transactions said nothing until shutdown.** Anything that can stop a worker must be reported while it happens.
