@@ -28,6 +28,7 @@ import (
 const (
 	maxBody      = 1 << 20
 	maxBatch     = 1000
+	maxRetry     = 10_000
 	defaultLimit = 50
 	maxLimit     = 500
 	// dbTimeout is below the server's write timeout, so a hung database still
@@ -38,12 +39,15 @@ const (
 type server struct {
 	pool   *pgxpool.Pool
 	client *queue.Client
+	live   *throttled[[]queue.QueueStats]
+	past   *throttled[*history]
 }
 
 // New returns the handler for every route. A non-empty token is required as a
 // bearer token on /v1 routes only.
 func New(pool *pgxpool.Pool, token string) http.Handler {
-	s := &server{pool: pool, client: queue.NewClient(pool)}
+	client := queue.NewClient(pool)
+	s := &server{pool: pool, client: client, live: throttle(client.LiveStats), past: throttle(historyReader(client))}
 
 	reg := prometheus.NewRegistry()
 	requests := prometheus.NewHistogramVec(prometheus.HistogramOpts{
@@ -61,7 +65,9 @@ func New(pool *pgxpool.Pool, token string) http.Handler {
 	v1("GET /v1/jobs/{id}", s.jobAction(s.client.Get))
 	v1("POST /v1/jobs/{id}/retry", s.jobAction(s.client.Retry))
 	v1("POST /v1/jobs/{id}/cancel", s.jobAction(s.client.Cancel))
+	v1("POST /v1/jobs/retry-dead", s.retryDead)
 	v1("GET /v1/stats", s.stats)
+	v1("GET /v1/overview", s.overview)
 	v1("GET /v1/schedules", s.listSchedules)
 	v1("GET /v1/schedules/{name}", s.getSchedule)
 	v1("PUT /v1/schedules/{name}", s.putSchedule)
@@ -72,7 +78,15 @@ func New(pool *pgxpool.Pool, token string) http.Handler {
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 
-	return observe(requests, jsonMuxErrors(mux))
+	dashboard(mux)
+
+	// Browsers let any website post to an API on localhost or an intranet. This
+	// refuses that by the headers browsers add; other clients do not send them.
+	sameOrigin := http.NewCrossOriginProtection()
+	sameOrigin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, &apiError{http.StatusForbidden, "cross_origin", "writes from another website are refused"})
+	}))
+	return observe(requests, sameOrigin.Handler(jsonMuxErrors(mux)))
 }
 
 // apiError is an error whose message is safe to show to the caller.
@@ -157,6 +171,7 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 		status, b = http.StatusInternalServerError, []byte(`{"error":{"code":"internal","message":"internal error"}}`)
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	w.Write(append(b, '\n'))
 }

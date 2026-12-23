@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (w *Worker) heartbeatLoop(ctx context.Context) {
@@ -109,9 +110,7 @@ SELECT count(*) FILTER (WHERE state = 'available'), count(*) FILTER (WHERE state
 func (w *Worker) reapLoop(ctx context.Context) {
 	w.every(ctx, w.cfg.ReapInterval, func() error {
 		for {
-			var available, dead int
-			err := w.db.QueryRow(ctx, reapSQL, w.cfg.BackoffBase.Seconds(), w.cfg.BackoffMax.Seconds(), reapBatch).
-				Scan(&available, &dead)
+			available, dead, err := w.reap(ctx)
 			if err != nil {
 				return fmt.Errorf("queue: reaper: %w", err)
 			}
@@ -123,6 +122,14 @@ func (w *Worker) reapLoop(ctx context.Context) {
 			}
 		}
 	})
+}
+
+func (w *Worker) reap(ctx context.Context) (available, dead int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, w.statementTimeout())
+	defer cancel()
+	err = w.db.QueryRow(ctx, reapSQL, w.cfg.BackoffBase.Seconds(), w.cfg.BackoffMax.Seconds(), reapBatch).
+		Scan(&available, &dead)
+	return available, dead, err
 }
 
 // listenLoop turns notifications into wakeups. It takes a connection out of the
@@ -142,31 +149,55 @@ func (w *Worker) listenLoop(ctx context.Context) {
 }
 
 func (w *Worker) listen(ctx context.Context) (listening bool, err error) {
-	pooled, err := w.db.Acquire(ctx)
+	conn, err := w.subscribe(ctx)
 	if err != nil {
 		return false, err
 	}
-	conn := pooled.Hijack()
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
 		_ = conn.Close(closeCtx)
 	}()
-	var channel string
-	if err := conn.QueryRow(ctx, `SELECT `+channelSQL).Scan(&channel); err != nil {
-		return false, err
-	}
-	if _, err := conn.Exec(ctx, `LISTEN `+pgx.Identifier{channel}.Sanitize()); err != nil {
-		return false, err
-	}
 	signal(w.wake) // for whatever was enqueued while nobody was listening
 	for {
-		n, err := conn.WaitForNotification(ctx)
+		n, err := w.nextNotification(ctx, conn)
 		if err != nil {
 			return true, err
 		}
-		if w.serves(n.Payload) {
+		if n != nil && w.serves(n.Payload) {
 			signal(w.wake)
 		}
 	}
+}
+
+func (w *Worker) subscribe(ctx context.Context) (*pgx.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, w.statementTimeout())
+	defer cancel()
+	pooled, err := w.db.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var channel string
+	if err = pooled.QueryRow(ctx, `SELECT `+channelSQL).Scan(&channel); err == nil {
+		_, err = pooled.Exec(ctx, `LISTEN `+pgx.Identifier{channel}.Sanitize())
+	}
+	if err != nil {
+		pooled.Release()
+		return nil, err
+	}
+	return pooled.Hijack(), nil
+}
+
+// nextNotification returns nil if none came for a while and the server is still
+// there. Silence alone does not tell a quiet server from one that is gone.
+func (w *Worker) nextNotification(ctx context.Context, conn *pgx.Conn) (*pgconn.Notification, error) {
+	quiet, cancel := context.WithTimeout(ctx, w.cfg.Lease/3)
+	defer cancel()
+	n, err := conn.WaitForNotification(quiet)
+	if err == nil || ctx.Err() != nil || quiet.Err() == nil {
+		return n, err
+	}
+	ping, cancel := context.WithTimeout(ctx, w.statementTimeout())
+	defer cancel()
+	return nil, conn.Ping(ping)
 }

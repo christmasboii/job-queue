@@ -1,7 +1,6 @@
 name: ci
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
@@ -53,3 +52,27 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: docker build -t job-queue .
+
+  cluster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: partition
+            args: -jobs 7000 -load 35s -cut-every 3s -cut-for 7s
+          - scenario: failover
+            args: -jobs 6000 -load 30s
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go run ./cmd/cluster -scenario ${{ matrix.scenario }} ${{ matrix.args }} -out cluster.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cluster-${{ matrix.scenario }}
+          path: cluster.json
+          if-no-files-found: ignore

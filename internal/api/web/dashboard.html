@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>job-queue</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23257de0'/%3E%3Cpath d='M4 5h8M4 8h8M4 11h5' stroke='white' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="dashboard.css">
+<script src="dashboard.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>job-queue</h1>
+    <p id="status" class="status" data-is="wait"><span id="status-text" role="status">Connecting</span> <span id="status-age"></span></p>
+    <button id="forget" hidden>Forget token</button>
+  </div>
+</header>
+
+<noscript><p class="wrap">This page needs JavaScript.</p></noscript>
+
+<form id="login" class="card" hidden>
+  <h2>API token</h2>
+  <p>This server needs its <code>API_TOKEN</code>. It is kept in this tab only, until the tab is closed.</p>
+  <label for="token">Token</label>
+  <input id="token" type="password" autocomplete="off" required aria-describedby="login-error">
+  <p id="login-error" class="error" role="alert"></p>
+  <button class="primary">Continue</button>
+</form>
+
+<main id="main" class="wrap" hidden>
+  <dl id="tiles" class="tiles">
+    <div><dt>Waiting</dt><dd id="t-waiting">-</dd></div>
+    <div><dt>Running</dt><dd id="t-running">-</dd></div>
+    <div><dt>Scheduled</dt><dd id="t-scheduled">-</dd></div>
+    <div><dt>Dead</dt><dd id="t-dead">-</dd></div>
+    <div><dt>Oldest waiting</dt><dd id="t-oldest">-</dd></div>
+    <div><dt>Done / min</dt><dd id="t-rate">-</dd></div>
+  </dl>
+
+  <section class="card" aria-labelledby="h-chart">
+    <div class="head"><h2 id="h-chart">Jobs completed per second</h2><p id="chart-note" class="note"></p></div>
+    <div id="chart" class="chart" tabindex="0" role="group" aria-label="Line chart. Use the left and right arrow keys to read values.">
+      <svg id="plot" aria-hidden="true"></svg>
+      <div id="tip" class="tip" role="status" hidden><strong id="tip-value"></strong><span id="tip-time"></span></div>
+    </div>
+    <details class="as-table"><summary>Show as a table</summary>
+      <div class="scroll" tabindex="0" role="region" aria-label="Throughput table"><table>
+        <thead><tr><th>From</th><th class="num">Completed</th><th class="num">Per second</th></tr></thead>
+        <tbody id="chart-rows"></tbody>
+      </table></div>
+    </details>
+  </section>
+
+  <section class="card" aria-labelledby="h-queues">
+    <div class="head"><h2 id="h-queues">Queues</h2></div>
+    <table class="queues">
+      <thead><tr>
+        <th class="c-name">Queue</th><th class="num">Waiting</th><th class="num opt">Scheduled</th><th class="num">Running</th>
+        <th class="num opt">Completed</th><th class="num opt">Cancelled</th><th class="num">Dead</th><th class="num opt">Oldest waiting</th>
+        <th class="act"><span class="sr">Action</span></th>
+      </tr></thead>
+      <tbody id="queues"></tbody>
+    </table>
+    <p class="empty" id="queues-empty" hidden>No jobs yet.</p>
+  </section>
+
+  <section class="card" aria-labelledby="h-dead">
+    <div class="head"><h2 id="h-dead" tabindex="-1">Dead jobs</h2><p id="dead-note" class="note"></p></div>
+    <table class="dead">
+      <thead><tr>
+        <th class="c-id">ID</th><th class="c-queue opt">Queue</th><th class="c-kind">Kind</th><th>Last error</th>
+        <th class="num c-tries opt">Attempts</th><th class="num c-age opt">Died</th><th class="act"><span class="sr">Action</span></th>
+      </tr></thead>
+      <tbody id="dead"></tbody>
+    </table>
+    <p class="empty" id="dead-empty" hidden>None. Jobs that fail for good are kept here until someone retries them.</p>
+  </section>
+
+  <section class="card recent" aria-labelledby="h-jobs">
+    <div class="head"><h2 id="h-jobs">Recent jobs</h2>
+      <div class="filters">
+        <label>Queue <select id="f-queue"><option value="">All</option></select></label>
+        <label>State <select id="f-state">
+          <option value="">All</option><option value="available">Waiting or scheduled</option><option value="running">Running</option>
+          <option value="completed">Completed</option><option value="dead">Dead</option><option value="cancelled">Cancelled</option>
+        </select></label>
+      </div>
+    </div>
+    <table class="jobs">
+      <thead><tr>
+        <th class="c-id">ID</th><th class="c-queue">Queue</th><th class="c-kind">Kind</th><th class="c-state">State</th>
+        <th class="num c-tries opt">Attempts</th><th class="num c-age opt">Ran for</th><th class="num c-age opt">Enqueued</th>
+      </tr></thead>
+      <tbody id="jobs"></tbody>
+    </table>
+    <p class="empty" id="jobs-empty" hidden>No jobs match.</p>
+  </section>
+
+  <section class="card" aria-labelledby="h-schedules">
+    <div class="head"><h2 id="h-schedules">Schedules</h2><p class="note">Cron, in UTC</p></div>
+    <table class="schedules">
+      <thead><tr><th>Name</th><th>Cron</th><th class="opt">Queue</th><th class="opt">Kind</th><th class="num">Next run</th></tr></thead>
+      <tbody id="schedules"></tbody>
+    </table>
+    <p class="empty" id="schedules-empty" hidden>No schedules.</p>
+  </section>
+</main>
+
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-text"></p>
+  <div class="buttons"><button id="confirm-no">Cancel</button><button id="confirm-yes" class="primary">Retry all</button></div>
+</dialog>
+<p id="toast" class="toast" role="status"></p>
+</body>
+</html>

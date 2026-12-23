@@ -148,6 +148,8 @@ func (w *Worker) scheduleLoop(ctx context.Context) {
 // fireNext enqueues one due schedule's job and advances the schedule, in one
 // transaction, and reports whether there was one.
 func (w *Worker) fireNext(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, w.statementTimeout())
+	defer cancel()
 	var fired bool
 	err := pgx.BeginFunc(ctx, w.db, func(tx pgx.Tx) error {
 		var s Schedule

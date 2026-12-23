@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -140,8 +141,12 @@ func work(ctx context.Context, args []string) (err error) {
 	concurrency := fs.Int("concurrency", 10, "jobs to run at once")
 	lease := fs.Duration("lease", 30*time.Second, "how long a silent worker keeps its jobs")
 	drain := fs.Duration("drain", 20*time.Second, "how long to wait for running jobs on shutdown")
+	pruneAfter := fs.Duration("prune-after", 0, "delete completed and cancelled jobs this long after they finished (0: never)")
 	metricsAddr := fs.String("metrics-addr", "", "serve /metrics and /healthz here (empty: off)")
 	fs.Parse(args)
+	if *pruneAfter < 0 {
+		return errors.New("-prune-after must not be negative")
+	}
 	url, err := databaseURL()
 	if err != nil {
 		return err
@@ -187,12 +192,52 @@ func work(ctx context.Context, args []string) (err error) {
 		}()
 	}
 
+	if *pruneAfter > 0 {
+		var pruner sync.WaitGroup
+		pruner.Go(func() { prune(ctx, queue.NewClient(pool).Prune, *pruneAfter) })
+		defer func() {
+			cancel()
+			pruner.Wait()
+		}()
+	}
+
 	slog.Info("worker started", "queues", *queues, "concurrency", *concurrency, "lease", *lease)
 	if err := w.Run(ctx); err != nil {
 		return err
 	}
 	slog.Info("worker stopped")
 	return nil
+}
+
+const pruneBatch = 1000
+
+// prune calls del, which is Client.Prune, until ctx ends. Each batch is a
+// transaction of its own, so a large backlog holds no locks for long, and any
+// number of workers can do this at once.
+func prune(ctx context.Context, del func(context.Context, time.Duration, int) (int64, error), olderThan time.Duration) {
+	// Often enough that jobs are not kept much longer than asked for, but each
+	// round reads the whole table when there is little to delete.
+	interval := min(max(olderThan/10, time.Second), time.Minute)
+	for ctx.Err() == nil {
+		var total int64
+		for {
+			n, err := del(ctx, olderThan, pruneBatch)
+			total += n
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("prune", "error", err)
+			}
+			if err != nil || n < pruneBatch {
+				break
+			}
+		}
+		if total > 0 {
+			slog.Info("pruned finished jobs", "count", total)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(interval):
+		}
+	}
 }
 
 func splitList(s string) []string {

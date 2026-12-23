@@ -181,7 +181,7 @@ SELECT r.id, r.attempt, j.state, false, j.attempt = r.attempt, NULL FROM r JOIN 
 // writeResults records a batch in one statement and returns the runs to try
 // again because their rows were locked.
 func (w *Worker) writeResults(ctx context.Context, batch []*run) (busy []*run, err error) {
-	ctx, cancel := context.WithTimeout(ctx, max(w.cfg.Lease/2, time.Second))
+	ctx, cancel := context.WithTimeout(ctx, w.statementTimeout())
 	defer cancel()
 	n := len(batch)
 	ids, attempts, ops, errs := make([]int64, n), make([]int32, n), make([]string, n), make([]string, n)

@@ -1,0 +1,77 @@
+{
+  "config": {
+    "scenario": "partition",
+    "async_replication": false,
+    "jobs": 12000,
+    "workers": 6,
+    "concurrency": 10,
+    "seed": 1,
+    "image": "postgres:16"
+  },
+  "durations": {
+    "lease": "3s",
+    "load": "1m0s",
+    "mean_between_kills": "6s",
+    "mean_between_partitions": "5s",
+    "mean_partition": "9s",
+    "work_per_job": "0 to 300ms"
+  },
+  "notes": [
+    "All containers share one machine and its clock; the network between them is a Docker bridge."
+  ],
+  "date": "2026-12-23T08:33:04Z",
+  "elapsed_seconds": 60.390614864,
+  "acknowledged": 12000,
+  "acknowledged_sum": 6063683,
+  "acknowledged_jobs_lost": 0,
+  "partition": {
+    "partitions": 9,
+    "partitions_with_takeover": 9,
+    "kills": 5,
+    "kills_with_takeover": 5,
+    "stale_transactions_refused_after_heal": 62,
+    "seconds_from_partition_to_takeover": {
+      "count": 63,
+      "min": 2.993612,
+      "median": 3.622156,
+      "max": 10.721999
+    },
+    "seconds_from_kill_to_takeover": {
+      "count": 45,
+      "min": 2.966258,
+      "median": 3.396702,
+      "max": 5.09075
+    },
+    "seconds_from_heal_to_first_claim": {
+      "count": 9,
+      "min": 0.242681,
+      "median": 0.669381,
+      "max": 1.061054
+    }
+  },
+  "workers_that_did_not_come_back": [],
+  "result": {
+    "jobs_in_database": 12000,
+    "completed": 12000,
+    "dead": 0,
+    "running": 0,
+    "available": 0,
+    "cancelled": 0,
+    "effect_rows": 12000,
+    "jobs_without_effect": 0,
+    "jobs_with_double_effect": 0,
+    "extra_effects": 0,
+    "effects_without_job": 0,
+    "expected_balance": 6063683,
+    "actual_balance": 6063683,
+    "accounts_with_wrong_balance": 0,
+    "redelivered_jobs": 107,
+    "redelivered_jobs_whose_last_failure_was_an_error": 0,
+    "redeliveries": 112,
+    "max_attempt": 4,
+    "fenced_attempts": 64,
+    "fenced_tx_rolled_back": 68
+  },
+  "violations": [],
+  "vacuous": []
+}

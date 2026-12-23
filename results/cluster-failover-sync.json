@@ -1,0 +1,72 @@
+{
+  "config": {
+    "scenario": "failover",
+    "async_replication": false,
+    "jobs": 12000,
+    "workers": 6,
+    "concurrency": 10,
+    "seed": 1,
+    "image": "postgres:16"
+  },
+  "durations": {
+    "lease": "3s",
+    "load": "1m0s",
+    "promotion_delay": "3s",
+    "replication_lag": "50ms",
+    "work_per_job": "0 to 300ms"
+  },
+  "notes": [
+    "All containers share one machine and its clock; the network between them is a Docker bridge.",
+    "The primary's packets were dropped before its SIGKILL, so nobody was told of its death.",
+    "WAL travels to the standby through a relay in the primary's container that holds it for replication_lag. What it holds is lost with the primary. The lag was chosen, not observed."
+  ],
+  "date": "2026-12-23T08:34:12Z",
+  "elapsed_seconds": 60.380602952,
+  "acknowledged": 12000,
+  "acknowledged_sum": 6063683,
+  "acknowledged_jobs_lost": 0,
+  "failover": {
+    "jobs_running_when_primary_died": 40,
+    "jobs_acknowledged_in_the_second_before": 200,
+    "seconds_from_death_to_promotion_order": 3.002041336,
+    "seconds_from_death_to_promoted": 3.104580834,
+    "seconds_from_death_to_first_completion": 4.319829,
+    "seconds_from_death_to_first_acknowledged_enqueue": 4.167771,
+    "seconds_from_death_to_last_job_that_waited_over_2s": 10.769888,
+    "seconds_from_promotion_to_first_claim_of_each_worker": {
+      "count": 6,
+      "min": 2.355969,
+      "median": 2.434691,
+      "max": 2.477247
+    },
+    "transactions_repeated_after_a_lost_answer": 0,
+    "seconds_from_death_to_old_primary_back_as_standby": 12.383585226,
+    "old_primary_refused_writes": true,
+    "old_primary_identical_at_the_end": true
+  },
+  "workers_that_did_not_come_back": [],
+  "result": {
+    "jobs_in_database": 12000,
+    "completed": 12000,
+    "dead": 0,
+    "running": 0,
+    "available": 0,
+    "cancelled": 0,
+    "effect_rows": 12000,
+    "jobs_without_effect": 0,
+    "jobs_with_double_effect": 0,
+    "extra_effects": 0,
+    "effects_without_job": 0,
+    "expected_balance": 6063683,
+    "actual_balance": 6063683,
+    "accounts_with_wrong_balance": 0,
+    "redelivered_jobs": 36,
+    "redelivered_jobs_whose_last_failure_was_an_error": 0,
+    "redeliveries": 36,
+    "max_attempt": 2,
+    "fenced_attempts": 36,
+    "fenced_tx_rolled_back": 36
+  },
+  "violations": [],
+  "vacuous": []
+}

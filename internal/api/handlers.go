@@ -81,6 +81,22 @@ func (s *server) jobAction(do func(context.Context, int64) (queue.JobRow, error)
 	}
 }
 
+func (s *server) retryDead(r *http.Request) (int, any, error) {
+	body := struct {
+		Queue string `json:"queue"`
+		Kind  string `json:"kind"`
+		Limit int    `json:"limit"`
+	}{Limit: maxBatch}
+	if err := decode(r, &body); err != nil {
+		return 0, nil, err
+	}
+	if body.Limit < 1 || body.Limit > maxRetry {
+		return 0, nil, invalid("limit must be 1 to %d", maxRetry)
+	}
+	n, err := s.client.RetryDead(r.Context(), queue.RetryFilter{Queue: body.Queue, Kind: body.Kind}, body.Limit)
+	return http.StatusOK, map[string]int64{"retried": n}, err
+}
+
 func (s *server) listJobs(r *http.Request) (int, any, error) {
 	q := r.URL.Query()
 	f := queue.ListFilter{Queue: q.Get("queue"), State: queue.State(q.Get("state")), Limit: defaultLimit}

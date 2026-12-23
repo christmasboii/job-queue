@@ -24,3 +24,10 @@ Mistakes made here, and what fixed them.
 - **Shutdown hung on a transaction a handler forgot to close**, found by the separate verifier. Every wait during shutdown needs a deadline. The judge then found a second way in: result writes failing while heartbeats succeed.
 - **`make X DB=...` was ignored when `DATABASE_URL` was exported** (`?=` keeps the environment's value). Dangerous for targets that drop a schema.
 - **Tests with leases of 100 to 300 ms failed on a busy machine.** Expire leases with SQL, or give them a second.
+- **A host that vanishes is not a connection that closes.** Tests that closed sockets were green while a silent failover stopped claims for 10 to 12 s. Test with packets dropped (`cmd/cluster`).
+- **pgx holds a pool slot for up to 15 s after a statement times out.** Small pools need `forgetDeadHosts`.
+- **Every statement in a background loop needs a deadline**, including the reaper, scheduler and LISTEN.
+- **`pg_rewind` starts the server with the config file, not the command line**, so `wal_keep_size` must be in a file or the WAL it needs is recycled.
+- **The dashboard looked broken after one slow answer**: its pause between polls could exceed its own "stale" limit. Keep any backoff below the staleness limit.
+- **A retry test passed with the notification removed**, because busy workers claim again anyway. Test wakeups on an idle worker with a one-hour poll interval.
+- **Grouping by a computed time bucket cost 505 ms instead of 210 ms**: Postgres expected 986,000 groups. Two plain queries are faster.

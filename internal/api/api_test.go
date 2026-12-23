@@ -301,7 +301,7 @@ func TestAuth(t *testing.T) {
 	// Every /v1 route is protected, whatever the method.
 	for _, route := range []string{
 		"POST /v1/jobs", "POST /v1/jobs/batch", "GET /v1/jobs", "GET /v1/jobs/1", "POST /v1/jobs/1/retry",
-		"POST /v1/jobs/1/cancel", "GET /v1/schedules", "GET /v1/schedules/a", "PUT /v1/schedules/a", "DELETE /v1/schedules/a",
+		"POST /v1/jobs/1/cancel", "POST /v1/jobs/retry-dead", "GET /v1/overview", "GET /v1/schedules", "GET /v1/schedules/a", "PUT /v1/schedules/a", "DELETE /v1/schedules/a",
 	} {
 		method, path, _ := strings.Cut(route, " ")
 		wantError(t, f.do(method, path, `{"kind":"a"}`), 401, "unauthorized")
@@ -344,6 +344,8 @@ func TestDatabaseDown(t *testing.T) {
 		f.do("GET", "/v1/jobs", ""),
 		f.do("GET", "/v1/jobs/1", ""),
 		f.do("GET", "/v1/stats", ""),
+		f.do("GET", "/v1/overview", ""),
+		f.do("POST", "/v1/jobs/retry-dead", `{}`),
 		f.do("GET", "/v1/schedules", ""),
 		f.do("GET", "/readyz", ""),
 	} {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"os"
 	"runtime/debug"
 	"slices"
@@ -33,6 +34,10 @@ const cancelGrace = time.Second
 const maxHeld = 4
 
 const maxErrorLen = 2000
+
+// connectTimeout is for each host of a database URL that does not set its own
+// connect_timeout. The pool's default of two minutes is longer than any lease.
+const connectTimeout = 5 * time.Second
 
 var errShutdown = errors.New("queue: worker is shutting down")
 
@@ -192,6 +197,7 @@ const engineSettings = `SET enable_seqscan = off; SET enable_bitmapscan = off; S
 func (w *Worker) connect(ctx context.Context) (*pgxpool.Pool, error) {
 	cfg := w.pool.Config()
 	cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = enginePoolSize, 0, 0
+	forgetDeadHosts(cfg)
 	afterConnect := cfg.AfterConnect
 	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		if afterConnect != nil {
@@ -199,11 +205,42 @@ func (w *Worker) connect(ctx context.Context) (*pgxpool.Pool, error) {
 				return err
 			}
 		}
+		ctx, cancel := context.WithTimeout(ctx, w.statementTimeout())
+		defer cancel()
 		_, err := conn.Exec(ctx, engineSettings)
 		return err
 	}
 	return pgxpool.NewWithConfig(ctx, cfg)
 }
+
+// forgetDeadHosts makes a pool recover quickly from a host that vanished without
+// closing its connections. After a statement times out, pgx says goodbye to the
+// server for up to 15 seconds, and the connection takes up its place in the pool
+// meanwhile. With a pool as small as the worker's that is an outage.
+func forgetDeadHosts(cfg *pgxpool.Config) {
+	if cfg.ConnConfig.ConnectTimeout <= 0 {
+		cfg.ConnConfig.ConnectTimeout = connectTimeout
+	}
+	timeout, dial, beforeClose := cfg.ConnConfig.ConnectTimeout, cfg.ConnConfig.DialFunc, cfg.BeforeClose
+	// Part of the goodbye is a cancel request, dialled without ConnectTimeout.
+	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return dial(ctx, network, addr)
+	}
+	cfg.BeforeClose = func(conn *pgx.Conn) {
+		if beforeClose != nil {
+			beforeClose(conn)
+		}
+		if conn.IsClosed() { // given up already: do not wait for the server to agree
+			_ = conn.PgConn().Conn().Close()
+		}
+	}
+}
+
+// statementTimeout bounds statements that may be sent to a server that is no
+// longer there. TCP alone would wait for a quarter of an hour.
+func (w *Worker) statementTimeout() time.Duration { return max(w.cfg.Lease/2, time.Second) }
 
 // drain returns when every run has a result, asking for the release of those
 // whose handlers would not stop.

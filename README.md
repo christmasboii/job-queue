@@ -3,15 +3,23 @@
 A distributed job queue in Go on PostgreSQL. Any number of API servers and worker
 processes, on any number of machines, coordinate only through the database.
 
+[![ci](https://github.com/christmasboii/job-queue/actions/workflows/ci.yml/badge.svg)](https://github.com/christmasboii/job-queue/actions/workflows/ci.yml)
+
+![Dashboard](docs/dashboard.png)
+*The dashboard, with demo jobs.*
+
 - **No lost jobs:** a worker can be killed at any instant; its jobs are leased, and
   go to another worker when the lease runs out (or to the
   dead-letter state, if they have used up their attempts)
 - **No double effects:** a handler can commit its database writes and the job's
   completion in one transaction, fenced so that a stale worker's write rolls back
+- **Survives network cuts and losing the database server:** workers and producers
+  move to a standby by themselves, tested with real containers
 - **Priorities, delayed jobs, cron schedules, idempotent enqueue**
 - **Retries** with exponential backoff and jitter, then a **dead-letter** state that
   can be inspected and retried
 - **Graceful shutdown** that hands unfinished jobs back
+- **Live dashboard:** queues, throughput, dead jobs with their errors, retry one or all
 - HTTP API, Prometheus metrics, Docker Compose stack, CI
 
 The queue is written here on `FOR UPDATE SKIP LOCKED`, not wrapped around an
@@ -38,6 +46,31 @@ amount to an account. The database is then checked for lost and repeated work.
 Neither mode loses a job. The baseline is what a queue gives any handler whose
 effects are outside the queue's database: at-least-once delivery. How many repeats
 it shows depends on where the kills land and varies from run to run.
+
+### Cutting the network and losing the database server
+
+`cmd/cluster` runs the queue as Docker containers, each with its own network stack,
+and pushes 12,000 jobs through 6 workers with a 3 s lease.
+
+**Partitions.** Random workers are cut off from the database without a sign: packets
+vanish and nothing is reset. Their handlers ignore the lost lease and keep trying to
+commit. In 9 partitions and 5 kills, other workers took the jobs over (median 3.6 s
+after the cut), 62 late transactions were refused after healing, and no job was lost
+or applied twice.
+
+**Failover.** The primary vanishes under load and its standby is promoted. Workers and
+producers move over by themselves, using a URL with both hosts.
+
+| | synchronous standby | baseline: asynchronous standby |
+|---|---|---|
+| **Acknowledged jobs lost** | **0** of 12,000 | **12** of 12,000 |
+| Jobs applied twice | 0 | 0 |
+| First job completed after the primary's death | 4.3 s | 4.2 s |
+| of which the chosen delay before promoting | 3.0 s | 3.0 s |
+
+Replication was given a lag of 50 ms in both columns. What the baseline loses depends
+on that lag and varies from run to run. The old primary comes back as a read-only
+standby and ends up identical to the new one.
 
 ### Speed
 
@@ -78,6 +111,7 @@ The raw output is in [results/](results). To reproduce:
 
 ```bash
 make chaos DB=postgres://...    # 2 minutes; uses its own schema
+make cluster                    # 4 minutes; needs Docker
 bin/bench -database postgres://... -drain-jobs 100000 -out results/bench.json    # 4 minutes
 ```
 
@@ -95,10 +129,15 @@ twice with no faults injected. Two causes:
 
 Both have regression tests that fail on the old code.
 
+The failover test found another: no job was lost, but workers needed over 10 s to
+start claiming again, because a server that vanishes does not close its connections
+and several waits had no deadline. In the run above the
+slowest worker was claiming again 2.5 s after the standby took over.
+
 ## Quick start
 
 ```bash
-docker compose up --build    # Postgres, API on :8080, 3 workers
+docker compose up --build    # Postgres, 3 workers, API and dashboard on http://localhost:8080
 ```
 
 or, with Go 1.27 and a Postgres of your own:
@@ -147,12 +186,15 @@ err := w.Run(ctx) // until ctx is cancelled, then drains
 | POST | `/v1/jobs/batch` | up to 1,000 at once |
 | GET | `/v1/jobs`, `/v1/jobs/{id}` | list by `queue` and `state`, or get one |
 | POST | `/v1/jobs/{id}/retry` | dead or cancelled jobs |
+| POST | `/v1/jobs/retry-dead` | up to `limit` dead jobs, by `queue` and `kind` |
 | POST | `/v1/jobs/{id}/cancel` | jobs that are waiting, scheduled or between retries |
 | GET | `/v1/stats` | counts and oldest due job by queue |
 | GET, PUT, DELETE | `/v1/schedules`, `/v1/schedules/{name}` | cron schedules (UTC) |
+| GET | `/`, `/v1/overview` | dashboard, and what it shows |
 | GET | `/healthz`, `/readyz`, `/metrics` | |
 
-Set `API_TOKEN` to require a bearer token on `/v1`.
+Set `API_TOKEN` to require a bearer token on `/v1`. The dashboard asks for it and keeps
+it in the tab's sessionStorage. Writes from other websites are refused.
 
 ## Tests
 
@@ -172,12 +214,15 @@ cause its fault fails instead of passing.
   sending an email, is at-least-once and needs its own idempotency key.
 - A worker stops claiming once handlers have left four times `Concurrency`
   transactions open after `CompleteTx`, and only reports it at shutdown.
-- Postgres is the single point of failure and the throughput ceiling.
-- All of this was tested on one machine: several processes, but no real network
-  partitions between hosts.
+- Postgres is the throughput ceiling, and a single point of failure unless you run a
+  standby. Losing the server without losing jobs needs a synchronous standby, and
+  something outside this project that makes sure the old primary is dead before
+  promoting. `cmd/cluster` does that by hand.
+- Partitions and failover were tested between containers on one machine, which share a
+  clock and a kernel. Nothing was tested across real hosts.
 - Priorities are strict, so a steady stream of urgent jobs can starve the rest.
-- `/v1/stats` and `/metrics` on the API read the whole jobs table. Prune finished jobs
-  (`Client.Prune` in the Go package) and scrape slowly.
+- `/v1/stats` and `/metrics` on the API read the whole jobs table. Run workers with
+  `-prune-after 24h` and scrape slowly. The dashboard limits its own reads.
 - An attempt is spent when a job is claimed. A job whose worker keeps dying ends up
   dead even if its handler never got to run. It is kept and can be retried.
 - Each worker process uses up to 4 connections beyond the application's pool. If

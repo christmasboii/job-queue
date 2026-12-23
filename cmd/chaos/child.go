@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/christmasboii/job-queue/internal/db"
+	"github.com/christmasboii/job-queue/internal/ledger"
 	"github.com/christmasboii/job-queue/queue"
 )
 
@@ -48,11 +48,11 @@ func runChild(args []string) error {
 		BackoffBase:  100 * time.Millisecond,
 		BackoffMax:   time.Second,
 		DrainTimeout: 10 * time.Second,
-		Metrics:      recorder{pool, *id},
+		Metrics:      ledger.Recorder{Pool: pool, Worker: *id},
 		OnError:      func(err error) { slog.Warn("worker", "id", *id, "error", err) },
 	})
-	w.Handle(jobKind, func(ctx context.Context, job *queue.Job) error {
-		var p payload
+	w.Handle(ledger.Kind, func(ctx context.Context, job *queue.Job) error {
+		var p ledger.Payload
 		if err := json.Unmarshal(job.Payload, &p); err != nil {
 			return err
 		}
@@ -63,7 +63,7 @@ func runChild(args []string) error {
 		}
 		// The two modes differ only in where the completion happens.
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			if err := applyEffect(ctx, tx, job.ID, job.Attempt, *id, p); err != nil {
+			if err := ledger.Apply(ctx, tx, job, *id, p); err != nil {
 				return err
 			}
 			if *mode == modeTx {
@@ -72,32 +72,9 @@ func runChild(args []string) error {
 			return nil
 		})
 		if errors.Is(err, queue.ErrLeaseLost) {
-			recordFenced(pool, *id, "complete_tx")
+			ledger.RecordFenced(pool, *id, ledger.CompleteTx, job)
 		}
 		return err
 	})
 	return w.Run(ctx)
-}
-
-// recorder keeps the count of lost leases in the database, because a count in
-// memory would die with the process.
-type recorder struct {
-	pool *pgxpool.Pool
-	id   string
-}
-
-func (r recorder) JobFinished(_, _, outcome string, _ time.Duration) {
-	if outcome == "lease_lost" {
-		recordFenced(r.pool, r.id, "lease_lost")
-	}
-}
-func (recorder) JobClaimed(string, string, time.Duration) {}
-func (recorder) JobsReaped(int, int)                      {}
-
-func recordFenced(pool *pgxpool.Pool, worker, how string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := insertFenced(ctx, pool, worker, how); err != nil {
-		slog.Warn("record fenced completion", "error", err)
-	}
 }

@@ -67,8 +67,9 @@ Heartbeats, result writes and the reaper skip locked rows. A handler's
 transaction that is still open after `CompleteTx` holds its job's row lock, and
 waiting for it would cost the worker's other jobs their leases. The other side of
 this: if a worker's host vanishes while such a transaction is open, the job waits
-until Postgres notices the dead connection. Set `idle_in_transaction_session_timeout`
-and TCP keepalives to bound that.
+until Postgres notices the dead connection, by default after two hours. Set
+`tcp_keepalives_idle`, `tcp_user_timeout` and `idle_in_transaction_session_timeout` on
+the server to limit that; `docker-compose.yml` has an example.
 
 ## Results
 
@@ -85,12 +86,33 @@ results, LISTEN), so handlers that use up the application's pool cannot cost it
 its leases. Those connections pin planner settings, because a plan cached while
 the table was empty would otherwise be kept after a backlog has built up.
 
+A database host can vanish without closing its connections. Every statement of the
+worker therefore has a deadline, a quiet LISTEN connection is pinged every lease/3, and
+a connection that timed out is dropped at once instead of after pgx's 15 seconds. Each
+host gets `connect_timeout` from the URL, or 5 s.
+
+## Failover
+
+List all servers and ask for the writable one:
+`postgres://app@db1,db2/app?target_session_attrs=read-write&connect_timeout=2`. Use
+`synchronous_standby_names`: with asynchronous replication a failover can lose jobs that
+`Enqueue` acknowledged. Give your own calls deadlines too. In the application's pool a
+connection that timed out can hold its place for up to 15 s, so leave some headroom.
+
+## Dashboard
+
+Live counts come from the partial indexes, so they do not grow with history. Completed
+counts and throughput need a full scan, so all viewers of a process share one result,
+which is read again only after 50 times as long as it took, at most a minute. Bulk retry
+takes the jobs that died first, so jobs that die again at once cannot keep the others
+from their turn.
+
 ## Shutdown
 
 Stop claiming, wait up to `DrainTimeout`, cancel what is left, release it. A job
 locked by a transaction its handler forgot is given one more lease, then left to
-the reapers of other workers. A
-release raises `max_attempts` by one, so deploys do not use up a job's attempts.
+the reapers of other workers. A release raises `max_attempts` by one, so deploys do
+not use up a job's attempts.
 
 ## Retries
 

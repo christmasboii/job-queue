@@ -7,7 +7,7 @@ endif
 export DATABASE_URL := $(DB)
 export TEST_DATABASE_URL := $(DB)
 
-.PHONY: build lint test race chaos bench up down
+.PHONY: build lint test race chaos cluster bench up down
 
 build:
 	mkdir -p bin results
@@ -27,6 +27,12 @@ race:
 chaos: build
 	bin/chaos -mode tx -out results/chaos-tx.json
 	bin/chaos -mode naive -out results/chaos-naive.json
+
+# Needs Docker, and brings its own databases. About 70 seconds for each run.
+cluster: build
+	bin/cluster -scenario partition -out results/cluster-partition.json
+	bin/cluster -scenario failover -out results/cluster-failover-sync.json
+	bin/cluster -scenario failover -async -out results/cluster-failover-async.json
 
 # Drops and recreates the schema jq_bench. Run it on a quiet machine.
 bench: build

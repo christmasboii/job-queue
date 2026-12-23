@@ -4,11 +4,21 @@ x-app: &app
   build: .
   image: job-queue
   environment: &env
-    DATABASE_URL: postgres://jobqueue:jobqueue@db:5432/jobqueue?sslmode=disable
+    DATABASE_URL: postgres://jobqueue:jobqueue@db:5432/jobqueue?sslmode=disable&connect_timeout=5
 
 services:
   db:
     image: postgres:16
+    # Without these, a worker that drops off the network with a transaction open
+    # keeps its job locked for up to two hours. The last one also ends a handler's
+    # transaction in which nothing happens for that long.
+    command:
+      - postgres
+      - -ctcp_keepalives_idle=10
+      - -ctcp_keepalives_interval=5
+      - -ctcp_keepalives_count=3
+      - -ctcp_user_timeout=25s
+      - -cidle_in_transaction_session_timeout=60s
     environment:
       POSTGRES_USER: jobqueue
       POSTGRES_PASSWORD: jobqueue

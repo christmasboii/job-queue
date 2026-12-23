@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/christmasboii/job-queue/internal/db"
+	"github.com/christmasboii/job-queue/internal/ledger"
 	"github.com/christmasboii/job-queue/internal/proc"
 	"github.com/christmasboii/job-queue/queue"
 )
@@ -32,8 +33,6 @@ import (
 const (
 	modeTx    = "tx"
 	modeNaive = "naive"
-	accounts  = 1000
-	jobKind   = "transfer"
 )
 
 type config struct {
@@ -119,7 +118,7 @@ func run(c config) error {
 	if err := queue.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	if err := createTables(ctx, pool); err != nil {
+	if err := ledger.CreateTables(ctx, pool); err != nil {
 		return err
 	}
 
@@ -145,7 +144,7 @@ func run(c config) error {
 	}
 	elapsed := time.Since(start)
 
-	res, err := verify(ctx, pool)
+	res, err := ledger.Verify(ctx, pool)
 	if err != nil {
 		return err
 	}
@@ -164,12 +163,6 @@ func run(c config) error {
 	return rep.verdict()
 }
 
-type payload struct {
-	Account int   `json:"account"`
-	Amount  int64 `json:"amount"`
-	WorkUS  int64 `json:"work_us"`
-}
-
 type enqueued struct {
 	jobs int
 	sum  int64
@@ -186,8 +179,8 @@ func enqueueAll(ctx context.Context, pool *pgxpool.Pool, c config) (done enqueue
 		ps := make([]queue.EnqueueParams, min(batch, c.Jobs-done.jobs))
 		var sum int64
 		for i := range ps {
-			p := payload{
-				Account: rng.IntN(accounts),
+			p := ledger.Payload{
+				Account: rng.IntN(ledger.Accounts),
 				Amount:  1 + rng.Int64N(1000),
 				WorkUS:  rng.Int64N(c.Work.Microseconds() + 1),
 			}
@@ -198,7 +191,7 @@ func enqueueAll(ctx context.Context, pool *pgxpool.Pool, c config) (done enqueue
 				return done
 			}
 			ps[i] = queue.EnqueueParams{
-				Kind: jobKind, Payload: body,
+				Kind: ledger.Kind, Payload: body,
 				// High enough that no job can die of being unlucky with kills:
 				// a dead job here would be a bug, not chance.
 				MaxAttempts:    50,
