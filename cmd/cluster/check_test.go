@@ -38,6 +38,7 @@ func TestVerdict(t *testing.T) {
 		"nothing refused":       {partition(func(r *report) { r.Partition.StaleTxRefused = 0 }), false},
 		"no useful kill":        {partition(func(r *report) { r.Partition.KillsWithTakeover = 0 }), false},
 		"clean failover":        {failover(none), true},
+		"slow recovery":         {failover(func(r *report) { r.Failover.WorkersBack.Max = new(10.0) }), false},
 		"sync loses a job":      {failover(loseOne), false},
 		"async loses a job":     {failover(func(r *report) { loseOne(r); r.Config.Async = true }), true},
 		"async loses an effect": {failover(func(r *report) { loseOne(r); r.Config.Async = true; r.Result.ActualBalance = 49 }), false},

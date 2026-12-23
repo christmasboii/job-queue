@@ -14,7 +14,7 @@ processes, on any number of machines, coordinate only through the database.
 - **No double effects:** a handler can commit its database writes and the job's
   completion in one transaction, fenced so that a stale worker's write rolls back
 - **Survives network cuts and losing the database server:** workers and producers
-  move to a standby by themselves, tested with real containers
+  move to a promoted standby by themselves, tested with real containers
 - **Priorities, delayed jobs, cron schedules, idempotent enqueue**
 - **Retries** with exponential backoff and jitter, then a **dead-letter** state that
   can be inspected and retried
@@ -70,7 +70,7 @@ producers move over by themselves, using a URL with both hosts.
 
 Replication was given a lag of 50 ms in both columns. What the baseline loses depends
 on that lag and varies from run to run. The old primary comes back as a read-only
-standby and ends up identical to the new one.
+standby with the same jobs, effects and balances as the new one.
 
 ### Speed
 
@@ -130,7 +130,7 @@ twice with no faults injected. Two causes:
 Both have regression tests that fail on the old code.
 
 The failover test found another: no job was lost, but workers needed over 10 s to
-start claiming again, because a server that vanishes does not close its connections
+start claiming again ([before](results/cluster-failover-before-fix.json)), because a server that vanishes does not close its connections
 and several waits had no deadline. In the run above the
 slowest worker was claiming again 2.5 s after the standby took over.
 
@@ -222,7 +222,8 @@ cause its fault fails instead of passing.
   clock and a kernel. Nothing was tested across real hosts.
 - Priorities are strict, so a steady stream of urgent jobs can starve the rest.
 - `/v1/stats` and `/metrics` on the API read the whole jobs table. Run workers with
-  `-prune-after 24h` and scrape slowly. The dashboard limits its own reads.
+  `-prune-after 24h` and scrape slowly. The dashboard limits how
+  often it counts the whole table, but filtering jobs by a rare queue or state scans it.
 - An attempt is spent when a job is claimed. A job whose worker keeps dying ends up
   dead even if its handler never got to run. It is kept and can be retried.
 - Each worker process uses up to 4 connections beyond the application's pool. If

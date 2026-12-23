@@ -224,6 +224,10 @@ func (c *cluster) names(ctx context.Context, sql string, args ...any) ([]string,
 	return names, err
 }
 
+// maxRecovery is above what a slow CI machine needs, and below the 10 s it took
+// when waits on a vanished server had no deadline.
+const maxRecovery = 8 * time.Second
+
 // judge fills Violations and Vacuous. Losing acknowledged jobs is what
 // asynchronous replication is allowed to do, so there it is reported and not
 // held against the run. Everything else is checked for the jobs that remain.
@@ -244,6 +248,9 @@ func (r *report) judge() {
 		add(&r.Vacuous, p.KillsWithTakeover == 0, "no kill hit a running job")
 	}
 	if f := r.Failover; f != nil {
+		if back := f.WorkersBack.Max; back != nil { // nil: none came back, which is reported above
+			add(&r.Violations, *back > maxRecovery.Seconds(), "a worker needed %.1f s after the promotion to claim again, the limit is %v", *back, maxRecovery)
+		}
 		add(&r.Violations, !f.OldReadOnly, "the old primary accepted a write after it came back")
 		add(&r.Violations, !f.OldSame, "the old primary differs from the new one after coming back")
 		add(&r.Vacuous, f.RunningAtDeath == 0 || f.AckedBefore == 0, "the primary was not under load when it died (%d jobs running, %d acknowledged in the second before)",

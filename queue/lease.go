@@ -108,26 +108,31 @@ WITH expired AS MATERIALIZED (
 SELECT count(*) FILTER (WHERE state = 'available'), count(*) FILTER (WHERE state = 'dead') FROM reaped`
 
 func (w *Worker) reapLoop(ctx context.Context) {
+	limit := reapBatch
 	w.every(ctx, w.cfg.ReapInterval, func() error {
 		for {
-			available, dead, err := w.reap(ctx)
+			available, dead, err := w.reap(ctx, limit)
 			if err != nil {
+				// A database too slow for this batch would fail the same way forever.
+				limit = max(limit/2, 1)
 				return fmt.Errorf("queue: reaper: %w", err)
 			}
 			if available+dead > 0 {
 				w.cfg.Metrics.JobsReaped(available, dead)
 			}
-			if available+dead < reapBatch {
+			full := available+dead == limit
+			limit = min(limit*2, reapBatch)
+			if !full {
 				return nil
 			}
 		}
 	})
 }
 
-func (w *Worker) reap(ctx context.Context) (available, dead int, err error) {
+func (w *Worker) reap(ctx context.Context, limit int) (available, dead int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, w.statementTimeout())
 	defer cancel()
-	err = w.db.QueryRow(ctx, reapSQL, w.cfg.BackoffBase.Seconds(), w.cfg.BackoffMax.Seconds(), reapBatch).
+	err = w.db.QueryRow(ctx, reapSQL, w.cfg.BackoffBase.Seconds(), w.cfg.BackoffMax.Seconds(), limit).
 		Scan(&available, &dead)
 	return available, dead, err
 }

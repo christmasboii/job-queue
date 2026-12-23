@@ -103,7 +103,8 @@ connection that timed out can hold its place for up to 15 s, so leave some headr
 
 Live counts come from the partial indexes, so they do not grow with history. Completed
 counts and throughput need a full scan, so all viewers of a process share one result,
-which is read again only after 50 times as long as it took, at most a minute. Bulk retry
+which is read again only after 50 times as long as it took, at most a minute. The job
+lists are read on every poll. Bulk retry
 takes the jobs that died first, so jobs that die again at once cannot keep the others
 from their turn.
 

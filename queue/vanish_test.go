@@ -121,7 +121,7 @@ func TestDatabaseHostVanishes(t *testing.T) {
 // longer than the lease allows, nor keep the next one from the other host.
 func TestStatementsGiveUpOnVanishedHost(t *testing.T) {
 	for name, statement := range map[string]func(context.Context, *Worker) error{
-		"reap":     func(ctx context.Context, w *Worker) error { _, _, err := w.reap(ctx); return err },
+		"reap":     func(ctx context.Context, w *Worker) error { _, _, err := w.reap(ctx, reapBatch); return err },
 		"schedule": func(ctx context.Context, w *Worker) error { _, err := w.fireNext(ctx); return err },
 		"claim":    func(ctx context.Context, w *Worker) error { _, err := w.claim(ctx, 1); return err },
 	} {

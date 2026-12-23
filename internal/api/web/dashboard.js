@@ -66,6 +66,7 @@ async function poll() {
     if (mine !== polling) return; // a newer poll replaced this one, or the tab was hidden
     if (err.status === 401) return askForToken();
     problem = explain(err);
+    if (!$('login').hidden) setText($('login-error'), problem);
   }
   polling = null;
   renderStatus();

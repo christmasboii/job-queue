@@ -720,3 +720,21 @@ func TestStopWhenResultsAreRefused(t *testing.T) {
 	}
 	exec(t, pool, `DROP TRIGGER refuse ON jobs`) // lets a Run that still waits return
 }
+
+// The reaper's statement has a deadline. On a database too slow to reap a full
+// batch within it, smaller batches must still get through.
+func TestReaperOnSlowDatabase(t *testing.T) {
+	t.Parallel()
+	pool := newPool(t)
+	const n = 400
+	exec(t, pool, `INSERT INTO jobs (queue, kind, payload, priority, state, attempt, max_attempts, allowance, run_at, lease_expires_at)
+		SELECT 'default', 'other', '{}', 0, 'running', 1, 5, 5, now(), now() - interval '1 hour' FROM generate_series(1, $1::int)`, n)
+	exec(t, pool, `CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.004); RETURN NEW; END $$`)
+	exec(t, pool, `CREATE TRIGGER slow BEFORE UPDATE ON jobs FOR EACH ROW EXECUTE FUNCTION slow()`)
+	cfg := testConfig(t)
+	cfg.Lease = time.Second // a deadline of one second, for work that takes at least 1.6
+	startWorker(t, pool, cfg, map[string]Handler{"k": func(context.Context, *Job) error { return nil }})
+	eventually(t, "all are reaped", func() bool {
+		return count(t, pool, `SELECT count(*) FROM jobs WHERE state = 'available'`) == n
+	})
+}
