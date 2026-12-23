@@ -55,7 +55,7 @@ and pushes 12,000 jobs through 6 workers with a 3 s lease.
 **Partitions.** Random workers are cut off from the database without a sign: packets
 vanish and nothing is reset. Their handlers ignore the lost lease and keep trying to
 commit. In 9 partitions and 5 kills, other workers took the jobs over (median 3.6 s
-after the cut), 62 late transactions were refused after healing, and no job was lost
+after the cut, 10.7 s at most, where a cut-off transaction still held the row), 62 late transactions were refused after healing, and no job was lost
 or applied twice.
 
 **Failover.** The primary vanishes under load and its standby is promoted. Workers and
@@ -65,7 +65,7 @@ producers move over by themselves, using a URL with both hosts.
 |---|---|---|
 | **Acknowledged jobs lost** | **0** of 12,000 | **12** of 12,000 |
 | Jobs applied twice | 0 | 0 |
-| First job completed after the primary's death | 4.3 s | 4.2 s |
+| All workers claiming again after the primary's death | 5.6 s | 5.6 s |
 | of which the chosen delay before promoting | 3.0 s | 3.0 s |
 
 Replication was given a lag of 50 ms in both columns. What the baseline loses depends
@@ -88,7 +88,7 @@ the workers and Postgres 16 share one 4-core cloud VM, with `fsync` and
 | Run no-op jobs, 4 worker processes, concurrency 25 | 18,057 (17,477 to 20,128) |
 
 More processes add little here, because everything shares the same four cores.
-Plain completions are written in batches. A transactional one is a commit of its own,
+Plain completions are written in batches and are at-least-once. A transactional one is a commit of its own,
 which is the price of the exactly-once effect.
 
 Time from when a job was due to be sent until its completion began to be written,
@@ -129,10 +129,14 @@ twice with no faults injected. Two causes:
 
 Both have regression tests that fail on the old code.
 
-The failover test found another: no job was lost, but workers needed over 10 s to
-start claiming again ([before](results/cluster-failover-before-fix.json)), because a server that vanishes does not close its connections
-and several waits had no deadline. In the run above the
-slowest worker was claiming again 2.5 s after the standby took over.
+The failover test found another: no job was lost, but a server that vanishes does not
+close its connections, and several waits had no deadline. Time from the standby's
+promotion until workers claimed again, in the same test:
+
+| | median worker | slowest worker |
+|---|---|---|
+| Before, engine of commit 47c120c ([run](results/cluster-failover-before-fix.json)) | 10.3 s | 12.5 s |
+| After ([run](results/cluster-failover-sync.json)) | 2.4 s | 2.5 s |
 
 ## Quick start
 
@@ -213,7 +217,7 @@ cause its fault fails instead of passing.
 - Exactly-once holds for effects in the same database only. Anything else, such as
   sending an email, is at-least-once and needs its own idempotency key.
 - A worker stops claiming once handlers have left four times `Concurrency`
-  transactions open after `CompleteTx`, and only reports it at shutdown.
+  transactions open after `CompleteTx`. It reports them to `OnError`.
 - Postgres is the throughput ceiling, and a single point of failure unless you run a
   standby. Losing the server without losing jobs needs a synchronous standby, and
   something outside this project that makes sure the old primary is dead before

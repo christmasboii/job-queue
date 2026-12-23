@@ -51,6 +51,7 @@ func (w *Worker) finish(r *run, res result) {
 // batches grow with load and add no delay of their own.
 func (w *Worker) resultLoop(ctx context.Context, drained <-chan struct{}) {
 	failures, stopping := 0, false
+	var lastWarned time.Time
 	var giveUp time.Time // on results that still cannot be written, once stopping
 	for {
 		select {
@@ -89,6 +90,10 @@ func (w *Worker) resultLoop(ctx context.Context, drained <-chan struct{}) {
 					w.resolve(r, outcomeLeaseLost)
 				}
 			} else if len(busy) > 0 {
+				if stuck := w.lockedTooLong(busy); stuck > 0 && time.Since(lastWarned) > w.cfg.Lease {
+					lastWarned = time.Now()
+					w.cfg.OnError(fmt.Errorf("queue: %d finished jobs are locked by open transactions: did a handler not commit or roll back?", stuck))
+				}
 				time.AfterFunc(20*time.Millisecond, func() { w.requeue(busy) })
 			}
 			continue
@@ -108,6 +113,16 @@ func (w *Worker) resultLoop(ctx context.Context, drained <-chan struct{}) {
 		time.Sleep(retryDelay(failures))
 		failures++
 	}
+}
+
+// lockedTooLong counts the runs whose handlers returned more than a lease ago.
+func (w *Worker) lockedTooLong(rs []*run) (n int) {
+	for _, r := range rs {
+		if time.Since(r.started.Add(r.result.took)) > w.cfg.Lease {
+			n++
+		}
+	}
+	return n
 }
 
 func (w *Worker) requeue(rs []*run) {

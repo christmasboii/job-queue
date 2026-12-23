@@ -738,3 +738,65 @@ func TestReaperOnSlowDatabase(t *testing.T) {
 		return count(t, pool, `SELECT count(*) FROM jobs WHERE state = 'available'`) == n
 	})
 }
+
+// A worker whose handlers leak transactions stops claiming in the end. It has
+// to say why long before anyone stops it.
+func TestForgottenTransactionIsReported(t *testing.T) {
+	t.Parallel()
+	pool := newPool(t)
+	cfg := testConfig(t)
+	cfg.Lease = 500 * time.Millisecond
+	reports := make(chan error, 100)
+	cfg.OnError = func(err error) { reports <- err }
+	forgotten := make(chan pgx.Tx, 1)
+	startWorker(t, pool, cfg, map[string]Handler{"k": func(ctx context.Context, j *Job) error {
+		tx, err := pool.Begin(context.WithoutCancel(ctx))
+		if err != nil {
+			return err
+		}
+		err = j.CompleteTx(ctx, tx)
+		forgotten <- tx
+		return err
+	}})
+	mustEnqueue(t, NewClient(pool), EnqueueParams{Kind: "k"})
+	tx := receive(t, forgotten, "the handler")
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if err := receive(t, reports, "a report"); !strings.Contains(err.Error(), "1 finished jobs are locked by open transactions") {
+		t.Error(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
+
+// After an outage has made the reaper's batches small, a backlog is still
+// reaped in one pass, with batches that grow back.
+func TestReaperRecoversItsPace(t *testing.T) {
+	t.Parallel()
+	pool := newPool(t)
+	const n = 2500
+	exec(t, pool, `INSERT INTO jobs (queue, kind, payload, priority, state, attempt, max_attempts, allowance, run_at, lease_expires_at)
+		SELECT 'default', 'other', '{}', 0, 'running', 1, 5, 5, now(), now() - interval '1 hour' FROM generate_series(1, $1::int)`, n)
+	// The first three statements run into the deadline. A sequence keeps count
+	// although they are rolled back.
+	exec(t, pool, `CREATE SEQUENCE calls`)
+	exec(t, pool, `CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN IF nextval('calls') <= 3 THEN PERFORM pg_sleep(5); END IF; RETURN NULL; END $$`)
+	exec(t, pool, `CREATE TRIGGER slow BEFORE UPDATE ON jobs FOR EACH STATEMENT EXECUTE FUNCTION slow()`)
+	cfg := testConfig(t)
+	cfg.Lease = time.Second
+	cfg.ReapInterval = time.Hour
+	w := newEngine(t, pool, cfg, "k")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); w.reapLoop(ctx) }()
+	eventually(t, "all are reaped", func() bool {
+		return count(t, pool, `SELECT count(*) FROM jobs WHERE state = 'available'`) == n
+	})
+	cancel()
+	<-done
+	// 125, 250, 500, 1000 and the rest. Batches stuck at 125 would take 20.
+	if calls := count(t, pool, `SELECT last_value FROM calls`); calls > 3+6 {
+		t.Errorf("%d statements", calls)
+	}
+}
