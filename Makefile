@@ -18,10 +18,12 @@ lint:
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
 
 test:
-	go test ./...
+	go test -p 1 -parallel 4 ./...
 
+# One package at a time: together they need more than the 100 connections of a
+# stock Postgres.
 race:
-	go test -race ./...
+	go test -race -p 1 -parallel 4 ./...
 
 # Drops and recreates the schema jq_chaos. About a minute for each mode.
 chaos: build
